@@ -1,0 +1,223 @@
+# Side-by-side parity stacks: the Java image and the Rust image, each with its own backend
+# and Postgres, on loopback ports 15xxx. Run with: docker compose -p warehouse-rs-check -f parity/compose.yml up -d
+name: warehouse-rs-check
+
+services:
+  java-postgres:
+    image: postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55
+    environment:
+      POSTGRES_DB: testdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d testdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  java-postgres-roles:
+    image: postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55
+    entrypoint: ["bash", "/scripts/service-roles.sh"]
+    restart: "no"
+    environment:
+      PGHOST: java-postgres
+      PGDATABASE: testdb
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      WAREHOUSE_DB_PASSWORD: parity-warehouse-db-password
+      PAYMENT_DB_PASSWORD: parity-payment-db-password
+      NOTIFICATION_DB_PASSWORD: parity-notification-db-password
+    volumes:
+      - ../../awesome-localstack/postgres:/scripts:ro
+    depends_on:
+      java-postgres:
+        condition: service_healthy
+
+  java-backend:
+    image: slawekradzyminski/backend:3.25.1@sha256:767f972fc4af0fd272ee8bc33fb8fee8c57ea97413e61917f5525f17913bb582
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/testdb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      WAREHOUSE_SERVICE_TOKEN: parity-warehouse-service-token
+      PAYMENT_SERVICE_TOKEN: parity-payment-service-token
+      PAYMENT_WEBHOOK_SECRET: parity-payment-webhook-secret
+      NOTIFICATION_SERVICE_TOKEN: parity-notification-service-token
+      WAREHOUSE_URL: http://java-warehouse:4003
+      BACKEND_SERVICE_TOKEN: parity-backend-service-token
+      NOTIFICATIONS_DELIVERY: feed
+      WEBHOOKS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:15001:4001"
+    depends_on:
+      java-postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/4001;
+          printf 'GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          read -r _ status _ <&3;
+          test "$$status" = 200
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  java-warehouse:
+    image: slawekradzyminski/warehouse-service:1.8.1@sha256:39d43a8be26a500b1c6dac2bf0e3d9505e4e02c3536c5258a5f08551b5ebae6a
+    environment:
+      SPRING_PROFILES_ACTIVE: docker,demo
+      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/testdb?currentSchema=warehouse
+      SPRING_DATASOURCE_USERNAME: warehouse
+      SPRING_DATASOURCE_PASSWORD: parity-warehouse-db-password
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,prometheus
+      BACKEND_BASE_URL: http://java-backend:4001
+      WAREHOUSE_SERVICE_TOKEN: parity-warehouse-service-token
+      BACKEND_SERVICE_TOKEN: parity-backend-service-token
+      EVENTS_TRANSPORT: feed
+      WAREHOUSE_EVENTS_POLL_INTERVAL: PT1S
+      WAREHOUSE_CARRIER_STEP_INTERVAL: PT2M
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ${PARITY_LOG_FORMAT:-}
+    command: ["-Xmx64m"]
+    mem_limit: 160m
+    ports:
+      - "127.0.0.1:15003:4003"
+    depends_on:
+      java-backend:
+        condition: service_healthy
+      java-postgres-roles:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/4003;
+          printf 'GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          read -r _ status _ <&3;
+          test "$$status" = 200
+      interval: 5s
+      timeout: 5s
+      retries: 36
+
+  rust-postgres:
+    image: postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55
+    environment:
+      POSTGRES_DB: testdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:15532:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d testdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  rust-postgres-roles:
+    image: postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55
+    entrypoint: ["bash", "/scripts/service-roles.sh"]
+    restart: "no"
+    environment:
+      PGHOST: rust-postgres
+      PGDATABASE: testdb
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      WAREHOUSE_DB_PASSWORD: parity-warehouse-db-password
+      PAYMENT_DB_PASSWORD: parity-payment-db-password
+      NOTIFICATION_DB_PASSWORD: parity-notification-db-password
+    volumes:
+      - ../../awesome-localstack/postgres:/scripts:ro
+    depends_on:
+      rust-postgres:
+        condition: service_healthy
+
+  rust-backend:
+    image: slawekradzyminski/backend:3.25.1@sha256:767f972fc4af0fd272ee8bc33fb8fee8c57ea97413e61917f5525f17913bb582
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: jdbc:postgresql://rust-postgres:5432/testdb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      WAREHOUSE_SERVICE_TOKEN: parity-warehouse-service-token
+      PAYMENT_SERVICE_TOKEN: parity-payment-service-token
+      PAYMENT_WEBHOOK_SECRET: parity-payment-webhook-secret
+      NOTIFICATION_SERVICE_TOKEN: parity-notification-service-token
+      WAREHOUSE_URL: http://rust-warehouse:4003
+      BACKEND_SERVICE_TOKEN: parity-backend-service-token
+      NOTIFICATIONS_DELIVERY: feed
+      WEBHOOKS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:15101:4001"
+    depends_on:
+      rust-postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/4001;
+          printf 'GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          read -r _ status _ <&3;
+          test "$$status" = 200
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  rust-warehouse:
+    image: ${RUST_IMAGE:-warehouse-service-rs:local}
+    environment:
+      SPRING_PROFILES_ACTIVE: docker,demo
+      SPRING_DATASOURCE_URL: jdbc:postgresql://rust-postgres:5432/testdb?currentSchema=warehouse
+      SPRING_DATASOURCE_USERNAME: warehouse
+      SPRING_DATASOURCE_PASSWORD: parity-warehouse-db-password
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,prometheus
+      BACKEND_BASE_URL: http://rust-backend:4001
+      WAREHOUSE_SERVICE_TOKEN: parity-warehouse-service-token
+      BACKEND_SERVICE_TOKEN: parity-backend-service-token
+      EVENTS_TRANSPORT: feed
+      WAREHOUSE_EVENTS_POLL_INTERVAL: PT1S
+      WAREHOUSE_CARRIER_STEP_INTERVAL: PT2M
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ${PARITY_LOG_FORMAT:-}
+    command: ["-Xmx64m"]
+    mem_limit: 160m
+    ports:
+      - "127.0.0.1:15103:4003"
+    depends_on:
+      rust-backend:
+        condition: service_healthy
+      rust-postgres-roles:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/4003;
+          printf 'GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          read -r _ status _ <&3;
+          test "$$status" = 200
+      interval: 5s
+      timeout: 5s
+      retries: 36
+
