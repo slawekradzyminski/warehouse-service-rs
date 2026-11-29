@@ -43,6 +43,7 @@ pub struct OrderItem {
     pub category: Option<String>,
     #[serde(default, deserialize_with = "or_default")]
     pub quantity: i32,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub unit_price: Option<Decimal>,
 }
 
@@ -53,8 +54,11 @@ pub struct Order {
     pub username: Option<String>,
     pub status: Option<OrderStatus>,
     pub fulfilment_state: Option<FulfilmentState>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub subtotal_amount: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub discount_amount: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub total_amount: Option<Decimal>,
     pub coupon_code: Option<String>,
     pub shipping_address: Option<Address>,
@@ -94,6 +98,7 @@ pub struct Product {
     pub id: i64,
     pub name: Option<String>,
     pub category: Option<String>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub price: Option<Decimal>,
     #[serde(default, deserialize_with = "or_default")]
     pub stock_quantity: i32,
@@ -170,6 +175,7 @@ pub struct NotificationRequest {
 #[serde(rename_all = "camelCase")]
 pub struct OrderRefundRequest {
     pub request_id: Uuid,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub amount: Decimal,
     pub reference: String,
 }

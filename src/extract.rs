@@ -107,9 +107,7 @@ impl QueryParams {
     pub fn int(&self, name: &str, default: i32) -> ApiResult<i32> {
         match self.text(name) {
             None => Ok(default),
-            Some(text) => text
-                .parse()
-                .map_err(|_| ApiError::Boot(StatusCode::BAD_REQUEST)),
+            Some(text) => text.parse().map_err(|_| number_format(text)),
         }
     }
 
@@ -118,42 +116,53 @@ impl QueryParams {
     /// # Errors
     /// 400 when missing or not a number.
     pub fn required_long(&self, name: &str) -> ApiResult<i64> {
-        self.text(name)
-            .ok_or(ApiError::Boot(StatusCode::BAD_REQUEST))?
-            .parse()
-            .map_err(|_| ApiError::Boot(StatusCode::BAD_REQUEST))
+        let text = self
+            .text(name)
+            .ok_or(ApiError::Boot(StatusCode::BAD_REQUEST))?;
+        text.parse().map_err(|_| number_format(text))
     }
 
-    /// An optional enum parameter (`Enum.valueOf`, case-sensitive).
+    /// An optional enum parameter (`Enum.valueOf`, case-sensitive); `class` is the Java enum's
+    /// fully qualified name, which Spring's error message names.
     ///
     /// # Errors
-    /// 400 when the value names no constant.
-    pub fn enumeration<T: std::str::FromStr>(&self, name: &str) -> ApiResult<Option<T>> {
+    /// 400 `{"error":"No enum constant <class>.<value>"}` when the value names no constant.
+    pub fn enumeration<T: std::str::FromStr>(
+        &self,
+        name: &str,
+        class: &str,
+    ) -> ApiResult<Option<T>> {
         match self.text(name) {
             None => Ok(None),
             Some(text) => text
                 .parse()
                 .map(Some)
-                .map_err(|_| ApiError::Boot(StatusCode::BAD_REQUEST)),
+                .map_err(|_| ApiError::IllegalArgument(format!("No enum constant {class}.{text}"))),
         }
     }
+}
+
+/// A conversion failure of a path or query value: Spring's `TypeMismatchException` wraps the
+/// JDK's `IllegalArgumentException`, which the Java handler answers as `{"error": message}`.
+fn number_format(text: &str) -> ApiError {
+    ApiError::IllegalArgument(format!("For input string: \"{text}\""))
 }
 
 /// A `Long` path variable.
 ///
 /// # Errors
-/// 400 (Spring Boot error page) when it is not a number.
+/// 400 `{"error":"For input string: \"x\""}` when it is not a number.
 pub fn long(text: &str) -> ApiResult<i64> {
-    text.parse()
-        .map_err(|_| ApiError::Boot(StatusCode::BAD_REQUEST))
+    text.parse().map_err(|_| number_format(text))
 }
 
 /// A `UUID` path variable.
 ///
 /// # Errors
-/// 400 (Spring Boot error page) when it is not a UUID.
+/// 400 `{"error":"Invalid UUID string: x"}` when it is not a UUID.
 pub fn uuid(text: &str) -> ApiResult<uuid::Uuid> {
-    uuid::Uuid::parse_str(text).map_err(|_| ApiError::Boot(StatusCode::BAD_REQUEST))
+    uuid::Uuid::parse_str(text)
+        .map_err(|_| ApiError::IllegalArgument(format!("Invalid UUID string: {text}")))
 }
 
 /// `page`/`size` clamped like the Java controllers: page at least 0, size 1..=100.

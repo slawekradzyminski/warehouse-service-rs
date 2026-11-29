@@ -354,6 +354,7 @@ pub struct ShipmentDto {
     pub lines: Vec<ShipmentLineDto>,
     pub carrier: Option<Carrier>,
     pub tracking_number: Option<String>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub weight_kg: Option<Decimal>,
     pub created_by: String,
     pub last_actor: String,

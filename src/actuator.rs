@@ -124,11 +124,10 @@ async fn prometheus(State(state): State<AppState>) -> Response {
     response
 }
 
-async fn info(State(state): State<AppState>, _principal: crate::auth::Principal) -> Response {
-    if !state.config.exposes("info") {
-        return not_exposed();
-    }
-    actuator(StatusCode::OK, &json!({}))
+/// Exposed or not, the Java service answers 404 here: Spring Boot 4 leaves the info endpoint
+/// without contributors, so it is not available.
+async fn info(_principal: crate::auth::Principal) -> Response {
+    crate::error::boot_error(StatusCode::NOT_FOUND)
 }
 
 async fn links(

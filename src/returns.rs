@@ -176,6 +176,7 @@ pub struct ReturnItemDto {
     pub product_id: i64,
     pub product_name: String,
     pub quantity: i32,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub unit_price: Decimal,
     pub condition: Option<ItemCondition>,
 }
@@ -190,7 +191,9 @@ pub struct ReturnDto {
     pub reason: ReturnReason,
     pub comment: Option<String>,
     pub resolution_note: Option<String>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub estimated_refund: Decimal,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub refund_amount: Option<Decimal>,
     pub items: Vec<ReturnItemDto>,
     #[serde(with = "ldt")]

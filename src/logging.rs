@@ -82,7 +82,7 @@ where
                 "process".into(),
                 json!({ "pid": std::process::id(), "thread": { "name": thread() } }),
             );
-            line.insert("service".into(), json!({ "name": SERVICE }));
+            line.insert("service".into(), json!({ "name": SERVICE, "node": {} }));
             line.insert("message".into(), Value::String(message.0));
             if let Some(ids) = ids {
                 line.insert("requestId".into(), Value::String(ids.request_id));

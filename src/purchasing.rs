@@ -60,13 +60,14 @@ impl SupplierRequest {
     pub fn validate(&self) -> ApiResult<()> {
         let mut errors = Errors::new();
         let name = self.name.as_deref();
+        // Both rules fail for "": the Java service reports the size rule (observed).
+        rules::not_blank(&mut errors, "name", name, "Supplier name is required");
         if name.is_some_and(|n| !(2..=120).contains(&n.encode_utf16().count())) {
             errors.push((
                 "name".into(),
                 "Supplier name must be between 2 and 120 characters".into(),
             ));
         }
-        rules::not_blank(&mut errors, "name", name, "Supplier name is required");
         if self.email.as_deref().is_some_and(|e| !valid_email(e)) {
             errors.push(("email".into(), "Invalid email format".into()));
         }
@@ -95,6 +96,7 @@ impl SupplierRequest {
 pub struct LineRequest {
     pub product_id: Option<i64>,
     pub quantity: Option<i32>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub unit_cost: Option<Decimal>,
 }
 
@@ -162,16 +164,17 @@ impl PurchaseOrderRequest {
                 match line.unit_cost {
                     None => errors.push((field("unitCost"), "Unit cost is required".into())),
                     Some(cost) => {
-                        if cost < Decimal::from_str("0.01").unwrap_or_default() {
-                            errors.push((
-                                field("unitCost"),
-                                "Unit cost must be greater than 0".into(),
-                            ));
-                        }
+                        // When both fail, the Java service reports the minimum (observed).
                         if !digits_within(cost, 8, 2) {
                             errors.push((
                                 field("unitCost"),
                                 "Unit cost must have at most 8 digits and 2 decimals".into(),
+                            ));
+                        }
+                        if cost < Decimal::from_str("0.01").unwrap_or_default() {
+                            errors.push((
+                                field("unitCost"),
+                                "Unit cost must be greater than 0".into(),
                             ));
                         }
                     }
@@ -264,7 +267,9 @@ pub struct PurchaseOrderLineDto {
     pub ordered_quantity: i32,
     pub received_quantity: i32,
     pub outstanding_quantity: i32,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub unit_cost: Decimal,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub line_total: Decimal,
 }
 
@@ -277,6 +282,7 @@ pub struct PurchaseOrderDto {
     pub status: PurchaseOrderStatus,
     pub note: Option<String>,
     pub created_by: String,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub total_cost: Decimal,
     pub lines: Vec<PurchaseOrderLineDto>,
     #[serde(with = "ldt")]

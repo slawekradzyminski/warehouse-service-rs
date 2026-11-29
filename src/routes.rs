@@ -47,6 +47,7 @@ struct CreateShipmentRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PackRequest {
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     weight_kg: Option<Decimal>,
 }
 
@@ -128,11 +129,11 @@ pub fn router(state: AppState) -> Router {
         .route("/reconciliation", get(reconciliation));
     let stock = Router::new()
         .route("/reservations", post(reserve))
-        .route("/reservations/{id}/confirm", post(confirm))
-        .route("/reservations/{id}/release", post(release))
+        .route("/reservations/{reservationId}/confirm", post(confirm))
+        .route("/reservations/{reservationId}/release", post(release))
         .route("/adjustments", post(adjust))
         .route(
-            "/items/{id}",
+            "/items/{productId}",
             put(create_item).delete(delete_item).get(item),
         )
         .route("/movements", get(movements));
@@ -147,8 +148,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/orders/{id}/shipment", get(order_shipment))
         .route("/api/v1/orders/{id}/shipments", get(order_shipments))
         .route("/api/v1/orders/{id}/shipment/tracking", get(order_tracking))
-        .route("/api/v1/tracking/{number}", get(public_tracking))
-        .route("/api/v1/orders/{id}/returns", post(create_return))
+        .route("/api/v1/tracking/{trackingNumber}", get(public_tracking))
+        .route("/api/v1/orders/{orderId}/returns", post(create_return))
         .route("/api/v1/returns", get(my_returns))
         .route("/api/v1/returns/{id}", get(my_return))
         .route("/api/v1/admin/returns", get(admin_list_returns))
@@ -280,7 +281,10 @@ async fn list_shipments(
     principal: Principal,
     query: QueryParams,
 ) -> Reply {
-    let status = query.enumeration::<ShipmentStatus>("status")?;
+    let status = query.enumeration::<ShipmentStatus>(
+        "status",
+        "com.awesome.warehouse.entity.fulfilment.ShipmentStatus",
+    )?;
     let (page, size) = clamp_page(query.int("page", 0)?, query.int("size", 20)?);
     principal.require_warehouse()?;
     ok(&shipments::list(&state, status, page, size).await?)
@@ -544,7 +548,10 @@ async fn admin_list_returns(
     principal: Principal,
     query: QueryParams,
 ) -> Reply {
-    let status = query.enumeration::<ReturnStatus>("status")?;
+    let status = query.enumeration::<ReturnStatus>(
+        "status",
+        "com.awesome.warehouse.entity.returns.ReturnStatus",
+    )?;
     let (page, size) = clamp_page(query.int("page", 0)?, query.int("size", 20)?);
     principal.require_admin()?;
     ok(&returns::list(&state, status, page, size).await?)
@@ -633,7 +640,10 @@ async fn list_purchase_orders(
     principal: Principal,
     query: QueryParams,
 ) -> Reply {
-    let status = query.enumeration::<PurchaseOrderStatus>("status")?;
+    let status = query.enumeration::<PurchaseOrderStatus>(
+        "status",
+        "com.awesome.warehouse.entity.purchasing.PurchaseOrderStatus",
+    )?;
     let (page, size) = clamp_page(query.int("page", 0)?, query.int("size", 20)?);
     principal.require_admin()?;
     ok(&purchasing::list(&state, status, page, size).await?)

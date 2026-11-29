@@ -214,6 +214,8 @@ pub async fn track(State(state): State<AppState>, request: Request, next: Next) 
         .get::<Route>()
         .map(|route| route.0.clone());
     let uri = match matched {
+        // Spring's health groups and components share one pattern.
+        Some(path) if path.starts_with("/actuator/health/") => "/actuator/health/**".to_owned(),
         Some(path) => path,
         None if status == 404 => "/**".to_owned(),
         None => "UNKNOWN".to_owned(),

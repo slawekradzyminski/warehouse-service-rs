@@ -57,7 +57,9 @@ pub struct OrderItemDto {
     pub product_id: i64,
     pub quantity: i32,
     pub product_name: Option<String>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub unit_price: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub total_price: Option<Decimal>,
 }
 
@@ -67,8 +69,11 @@ pub struct OrderDto {
     pub id: i64,
     pub username: Option<String>,
     pub items: Vec<OrderItemDto>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub total_amount: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option", default)]
     pub subtotal_amount: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
     pub discount_amount: Decimal,
     pub coupon_code: Option<String>,
     pub status: Option<OrderStatus>,
