@@ -1,0 +1,133 @@
+name: Publish container image
+
+# On a vX.Y.Z tag: run the full CI (checks, tests, container contract), build the
+# image natively on amd64 and arm64 runners, and publish one multi-arch manifest
+# to Docker Hub as <version> (and latest for plain releases).
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: slawekradzyminski/warehouse-service-rs
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Validate release source and version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          git fetch --no-tags origin master
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "Release commit must belong to origin/master" >&2
+            exit 1
+          fi
+          VERSION="${REF_NAME#v}"
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          case "$VERSION" in
+            "$CARGO_VERSION"|"$CARGO_VERSION"-*) ;;
+            *) echo "Tag $REF_NAME does not match Cargo.toml version $CARGO_VERSION" >&2; exit 1 ;;
+          esac
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Validate publishing credentials
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets are required" >&2
+            exit 1
+          fi
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [version, verify]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: org.opencontainers.image.version=${{ needs.version.outputs.value }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+      - name: Record digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+          echo "PLATFORM_SLUG=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.PLATFORM_SLUG }}
+          path: digests/*
+          retention-days: 1
+
+  manifest:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Create the multi-arch manifest
+        env:
+          VERSION: ${{ needs.version.outputs.value }}
+        run: |
+          tags=(-t "$IMAGE:$VERSION")
+          case "$VERSION" in *-*) ;; *) tags+=(-t "$IMAGE:latest") ;; esac
+          sources=()
+          for digest in digests/*; do sources+=("$IMAGE@sha256:$(basename "$digest")"); done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          {
+            printf '### %s published\n\n' "$IMAGE"
+            printf -- '- Version: `%s`\n' "$VERSION"
+            printf -- '- Manifest digest: `%s`\n' "$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
