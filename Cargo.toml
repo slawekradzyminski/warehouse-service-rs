@@ -1,0 +1,57 @@
+[package]
+name = "warehouse-service-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Rust port of warehouse-service (learning project)"
+repository = "https://github.com/slawekradzyminski/warehouse-service-rs"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+# arbitrary_precision keeps decimals exact on the way in and out ("1.50" stays 1.50).
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+sha2 = "0.10"
+md-5 = "0.10"
+crc32fast = "1"
+hex = "0.4"
+rand = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["trace"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+fe2o3-amqp = "0.18"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+rsa = "0.9"
+base64 = "0.22"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# The library exists for the integration tests of this one binary; its error cases are the
+# HTTP contract, documented per endpoint in PORTING.md rather than on every function.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Service functions mirror the Java service's methods one to one (validate, lock, mirror,
+# persist in one transaction), which keeps them comparable with the original.
+too_many_lines = "allow"
+too_many_arguments = "allow"
+
+[profile.release]
+strip = true
+lto = true

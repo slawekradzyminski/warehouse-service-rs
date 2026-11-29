@@ -1,0 +1,460 @@
+//! Configuration from the same environment variables, profiles and defaults as the Java
+//! service's `application*.yml` (see PORTING.md, section 8).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// How commerce events arrive (`EVENTS_TRANSPORT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Feed,
+    Broker,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub password: String,
+    pub max_connections: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrokerConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub address: String,
+    pub concurrency: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct TracingConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub probability: f64,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one switch per job, as in application.yml
+pub struct Config {
+    pub port: u16,
+    pub database: DatabaseConfig,
+    pub backend_base_url: String,
+    pub backend_connect_timeout: Duration,
+    pub backend_read_timeout: Duration,
+    pub service_token: String,
+    pub backend_service_token: Option<String>,
+    pub jwks_refresh_interval: Duration,
+    pub events_enabled: bool,
+    pub transport: Transport,
+    pub poll_interval: Duration,
+    pub broker: BrokerConfig,
+    pub reconcile_enabled: bool,
+    pub reconcile_interval: Duration,
+    pub notifications_retry_enabled: bool,
+    pub notifications_retry_interval: Duration,
+    pub carrier_enabled: bool,
+    pub carrier_step_interval: Duration,
+    pub stock_import_enabled: bool,
+    pub stock_push_retry_enabled: bool,
+    pub stock_push_retry_interval: Duration,
+    pub reaper_enabled: bool,
+    pub reservation_confirm_timeout: Duration,
+    pub reaper_interval: Duration,
+    pub seed_demo_data: bool,
+    pub exposure: Vec<String>,
+    pub ecs_logging: bool,
+    pub tracing: TracingConfig,
+}
+
+/// The database schema: Flyway's `schemas` and Hibernate's `default_schema` are fixed to it.
+pub const SCHEMA: &str = "warehouse";
+
+struct Env<'a> {
+    vars: &'a HashMap<String, String>,
+}
+
+impl Env<'_> {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.vars.get(name).map(String::as_str)
+    }
+
+    fn string(&self, name: &str, default: &str) -> String {
+        self.get(name).unwrap_or(default).to_owned()
+    }
+
+    fn duration(&self, name: &str, default: &str) -> Result<Duration, String> {
+        let text = self.get(name).unwrap_or(default);
+        parse_duration(text).ok_or_else(|| format!("{name}: invalid duration '{text}'"))
+    }
+
+    fn boolean(&self, name: &str, default: bool) -> Result<bool, String> {
+        match self.get(name) {
+            None => Ok(default),
+            Some(text) => {
+                parse_bool(text).ok_or_else(|| format!("{name}: invalid boolean '{text}'"))
+            }
+        }
+    }
+
+    fn number<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T, String> {
+        match self.get(name) {
+            None => Ok(default),
+            Some(text) => text
+                .trim()
+                .parse()
+                .map_err(|_| format!("{name}: invalid number '{text}'")),
+        }
+    }
+}
+
+impl Config {
+    /// Reads the configuration from the process environment.
+    ///
+    /// # Errors
+    /// A missing required value or an unparsable one, as Spring would fail at start-up.
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_vars(&std::env::vars().collect())
+    }
+
+    /// Reads the configuration from a snapshot of environment variables.
+    ///
+    /// # Errors
+    /// See [`Config::from_env`].
+    pub fn from_vars(vars: &HashMap<String, String>) -> Result<Self, String> {
+        let env = Env { vars };
+        let profiles: Vec<String> = env
+            .get("SPRING_PROFILES_ACTIVE")
+            .unwrap_or("")
+            .split(',')
+            .map(|profile| profile.trim().to_owned())
+            .filter(|profile| !profile.is_empty())
+            .collect();
+        let has = |name: &str| profiles.iter().any(|profile| profile == name);
+        let docker = has("docker");
+        let demo = has("demo") || has("local");
+
+        let default_db_url = if docker {
+            "jdbc:postgresql://postgres:5432/testdb?currentSchema=warehouse"
+        } else {
+            "jdbc:postgresql://localhost:5432/testdb?currentSchema=warehouse"
+        };
+        let jdbc = env.string("SPRING_DATASOURCE_URL", default_db_url);
+        let (host, port, database) = parse_jdbc_url(&jdbc)?;
+        let database_config = DatabaseConfig {
+            host,
+            port,
+            database,
+            username: env.string("SPRING_DATASOURCE_USERNAME", "postgres"),
+            password: env.string("SPRING_DATASOURCE_PASSWORD", "postgres"),
+            max_connections: env.number("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", 3)?,
+        };
+
+        let service_token = match env.get("WAREHOUSE_SERVICE_TOKEN") {
+            Some(token) => token.to_owned(),
+            None if docker => {
+                return Err("WAREHOUSE_SERVICE_TOKEN is required in the docker profile".into());
+            }
+            None => "local-warehouse-token".to_owned(),
+        };
+        if service_token.trim().is_empty() {
+            return Err("warehouse.service-token must be configured".into());
+        }
+        let backend_service_token = match env.get("BACKEND_SERVICE_TOKEN") {
+            None if docker => {
+                return Err("BACKEND_SERVICE_TOKEN is required in the docker profile".into());
+            }
+            None => None,
+            Some(token) if token.trim().is_empty() => None,
+            Some(token) => Some(token.to_owned()),
+        };
+
+        let transport_text = env.string("EVENTS_TRANSPORT", "feed");
+        let transport = match transport_text.trim().to_lowercase().as_str() {
+            "feed" => Transport::Feed,
+            "broker" => Transport::Broker,
+            _ => {
+                return Err(format!(
+                    "warehouse.events.transport must be 'feed' or 'broker' but was '{transport_text}'"
+                ));
+            }
+        };
+        let (broker_host, broker_port) =
+            parse_broker_url(&env.string("SPRING_ARTEMIS_BROKER_URL", "tcp://activemq:61616"))?;
+
+        let default_backend = if docker {
+            "http://backend:4001"
+        } else {
+            "http://localhost:4001"
+        };
+        let carrier_default = if demo { "PT30S" } else { "PT2M" };
+        let exposure = env
+            .string(
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                "health,prometheus",
+            )
+            .split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect();
+
+        Ok(Config {
+            port: env.number("SERVER_PORT", 4003)?,
+            database: database_config,
+            backend_base_url: env
+                .string("BACKEND_BASE_URL", default_backend)
+                .trim_end_matches('/')
+                .to_owned(),
+            backend_connect_timeout: env.duration("BACKEND_CONNECT_TIMEOUT", "2s")?,
+            backend_read_timeout: env.duration("BACKEND_READ_TIMEOUT", "10s")?,
+            service_token,
+            backend_service_token,
+            jwks_refresh_interval: env.duration("JWT_JWKS_REFRESH_INTERVAL", "10s")?,
+            events_enabled: env.boolean("WAREHOUSE_EVENTS_ENABLED", true)?,
+            transport,
+            poll_interval: env.duration("WAREHOUSE_EVENTS_POLL_INTERVAL", "PT5S")?,
+            broker: BrokerConfig {
+                host: broker_host,
+                port: broker_port,
+                user: env.string("SPRING_ARTEMIS_USER", "admin"),
+                password: env.string("SPRING_ARTEMIS_PASSWORD", "admin"),
+                address: env.string("EVENTS_BROKER_ADDRESS", "awesome.commerce.events"),
+                concurrency: env.number("EVENTS_BROKER_CONCURRENCY", 1usize)?.max(1),
+            },
+            reconcile_enabled: env.boolean("WAREHOUSE_RECONCILE_ENABLED", true)?,
+            reconcile_interval: env.duration("WAREHOUSE_RECONCILE_INTERVAL", "PT10M")?,
+            notifications_retry_enabled: env
+                .boolean("WAREHOUSE_NOTIFICATIONS_RETRY_ENABLED", true)?,
+            notifications_retry_interval: env
+                .duration("WAREHOUSE_NOTIFICATIONS_RETRY_INTERVAL", "PT30S")?,
+            carrier_enabled: env.boolean("WAREHOUSE_CARRIER_ENABLED", true)?,
+            carrier_step_interval: env
+                .duration("WAREHOUSE_CARRIER_STEP_INTERVAL", carrier_default)?,
+            stock_import_enabled: env.boolean("WAREHOUSE_STOCK_IMPORT_ENABLED", true)?,
+            stock_push_retry_enabled: env.boolean("WAREHOUSE_STOCK_PUSH_RETRY_ENABLED", true)?,
+            stock_push_retry_interval: env
+                .duration("WAREHOUSE_STOCK_PUSH_RETRY_INTERVAL", "PT5S")?,
+            reaper_enabled: env.boolean("WAREHOUSE_RESERVATION_REAPER_ENABLED", true)?,
+            reservation_confirm_timeout: env
+                .duration("WAREHOUSE_RESERVATION_CONFIRM_TIMEOUT", "PT2M")?,
+            reaper_interval: env.duration("WAREHOUSE_RESERVATION_REAPER_INTERVAL", "PT30S")?,
+            seed_demo_data: env.boolean("WAREHOUSE_SEED_DEMO_DATA", demo)?,
+            exposure,
+            ecs_logging: env
+                .get("LOGGING_STRUCTURED_FORMAT_CONSOLE")
+                .is_some_and(|format| format.trim().eq_ignore_ascii_case("ecs")),
+            tracing: TracingConfig {
+                enabled: env.boolean("TRACING_ENABLED", false)?,
+                endpoint: env.string("TRACING_OTLP_ENDPOINT", "http://jaeger:4318/v1/traces"),
+                probability: env.number("TRACING_SAMPLING_PROBABILITY", 1.0)?,
+            },
+        })
+    }
+
+    /// Whether an actuator endpoint is exposed over HTTP.
+    #[must_use]
+    pub fn exposes(&self, endpoint: &str) -> bool {
+        self.exposure
+            .iter()
+            .any(|item| item == "*" || item == endpoint)
+    }
+}
+
+/// `jdbc:postgresql://host[:port]/database[?params]` into host, port and database.
+fn parse_jdbc_url(url: &str) -> Result<(String, u16, String), String> {
+    let rest = url
+        .strip_prefix("jdbc:postgresql://")
+        .ok_or_else(|| format!("Unsupported datasource URL '{url}'"))?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let database = path.split('?').next().unwrap_or("").to_owned();
+    // Several hosts may be listed for failover; the first one is used.
+    let first = authority.split(',').next().unwrap_or("localhost");
+    let (host, port) = split_host_port(first, 5432)?;
+    let database = if database.is_empty() {
+        "postgres".to_owned()
+    } else {
+        database
+    };
+    Ok((host, port, database))
+}
+
+/// `tcp://host:port` (Artemis core URL; options after `?` are ignored).
+fn parse_broker_url(url: &str) -> Result<(String, u16), String> {
+    let rest = url
+        .trim()
+        .split_once("://")
+        .map_or(url.trim(), |(_, rest)| rest);
+    let authority = rest.split(['?', '/', ',']).next().unwrap_or(rest);
+    split_host_port(authority, 61616)
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
+    if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, rest) = stripped
+            .split_once(']')
+            .ok_or_else(|| format!("Invalid host '{authority}'"))?;
+        let port = match rest.strip_prefix(':') {
+            Some(port) => port
+                .parse()
+                .map_err(|_| format!("Invalid port in '{authority}'"))?,
+            None => default_port,
+        };
+        return Ok((host.to_owned(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Ok((
+            host.to_owned(),
+            port.parse()
+                .map_err(|_| format!("Invalid port in '{authority}'"))?,
+        )),
+        None => Ok((authority.to_owned(), default_port)),
+    }
+}
+
+/// Spring's duration formats: ISO-8601 (`PT5S`, `PT0.5S`, `P1D`), the simple form
+/// (`10s`, `500ms`, `2m`, `1h`, `1d`, `10us`, `10ns`) or plain milliseconds.
+#[must_use]
+pub fn parse_duration(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let upper = text.to_ascii_uppercase();
+    if upper.starts_with('P') || upper.starts_with("-P") || upper.starts_with("+P") {
+        return parse_iso_duration(upper.trim_start_matches('+'));
+    }
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let value: u64 = number.parse().ok()?;
+    Some(match unit.to_ascii_lowercase().as_str() {
+        "" | "ms" => Duration::from_millis(value),
+        "ns" => Duration::from_nanos(value),
+        "us" => Duration::from_micros(value),
+        "s" => Duration::from_secs(value),
+        "m" => Duration::from_secs(value.checked_mul(60)?),
+        "h" => Duration::from_secs(value.checked_mul(3600)?),
+        "d" => Duration::from_secs(value.checked_mul(86_400)?),
+        _ => return None,
+    })
+}
+
+fn parse_iso_duration(text: &str) -> Option<Duration> {
+    if text.starts_with('-') {
+        return None;
+    }
+    let body = text.strip_prefix('P')?;
+    let (days_part, time_part) = match body.split_once('T') {
+        Some((days, time)) => (days, Some(time)),
+        None => (body, None),
+    };
+    let mut seconds = 0f64;
+    if !days_part.is_empty() {
+        let days: f64 = days_part.strip_suffix('D')?.parse().ok()?;
+        seconds += days * 86_400.0;
+    }
+    if let Some(mut time) = time_part {
+        if time.is_empty() {
+            return None;
+        }
+        for (unit, factor) in [('H', 3600.0), ('M', 60.0), ('S', 1.0)] {
+            if let Some(position) = time.find(unit) {
+                let value: f64 = time[..position].parse().ok()?;
+                seconds += value * factor;
+                time = &time[position + 1..];
+            }
+        }
+        if !time.is_empty() {
+            return None;
+        }
+    }
+    (seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+/// Spring's boolean conversion: true/on/yes/1 and false/off/no/0.
+fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Some(true),
+        "false" | "off" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn durations_accept_iso_and_simple_forms() {
+        assert_eq!(parse_duration("PT5S"), Some(Duration::from_secs(5)));
+        assert_eq!(parse_duration("PT2M"), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("pt0.5s"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("P1D"), Some(Duration::from_hours(24)));
+        assert_eq!(parse_duration("10s"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_duration("500ms"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("5000"), Some(Duration::from_secs(5)));
+        assert_eq!(parse_duration("soon"), None);
+        assert_eq!(parse_duration("PT"), None);
+    }
+
+    #[test]
+    fn defaults_match_the_java_service() {
+        let config = Config::from_vars(&vars(&[])).unwrap();
+        assert_eq!(config.port, 4003);
+        assert_eq!(config.database.host, "localhost");
+        assert_eq!(config.database.database, "testdb");
+        assert_eq!(config.service_token, "local-warehouse-token");
+        assert!(config.backend_service_token.is_none());
+        assert_eq!(config.transport, Transport::Feed);
+        assert_eq!(config.carrier_step_interval, Duration::from_secs(120));
+        assert!(!config.seed_demo_data);
+        assert!(config.exposes("prometheus") && !config.exposes("info"));
+    }
+
+    #[test]
+    fn the_docker_profile_requires_both_tokens() {
+        let error = Config::from_vars(&vars(&[("SPRING_PROFILES_ACTIVE", "docker")])).unwrap_err();
+        assert!(error.contains("WAREHOUSE_SERVICE_TOKEN"));
+        let config = Config::from_vars(&vars(&[
+            ("SPRING_PROFILES_ACTIVE", "docker,demo"),
+            ("WAREHOUSE_SERVICE_TOKEN", "a"),
+            ("BACKEND_SERVICE_TOKEN", "b"),
+            (
+                "SPRING_DATASOURCE_URL",
+                "jdbc:postgresql://db:6543/shop?currentSchema=warehouse",
+            ),
+            ("SPRING_ARTEMIS_BROKER_URL", "tcp://toxiproxy:26161"),
+        ]))
+        .unwrap();
+        assert_eq!(config.backend_base_url, "http://backend:4001");
+        assert_eq!(
+            (config.database.host.as_str(), config.database.port),
+            ("db", 6543)
+        );
+        assert_eq!(config.database.database, "shop");
+        assert_eq!(
+            (config.broker.host.as_str(), config.broker.port),
+            ("toxiproxy", 26161)
+        );
+        assert!(config.seed_demo_data);
+        assert_eq!(config.carrier_step_interval, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_unknown_transport_fails_start_up() {
+        let error = Config::from_vars(&vars(&[("EVENTS_TRANSPORT", "kafka")])).unwrap_err();
+        assert!(error.contains("'feed' or 'broker'"));
+    }
+}
