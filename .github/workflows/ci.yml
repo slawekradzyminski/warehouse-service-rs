@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup toolchain install  # reads rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test (unit and integration, Postgres in Docker)
+        run: cargo test --locked
+      - name: Build runtime image
+        run: docker build --tag warehouse-service-rs:ci .
+      - name: Smoke the image against Postgres and a stub backend
+        # The same contract checks as the Java service's scripts/native-smoke.sh.
+        run: ./scripts/native-smoke.sh warehouse-service-rs:ci

@@ -1,0 +1,42 @@
+# warehouse-service-rs contributor guide
+
+A Rust port of `warehouse-service` (Java 25 / Spring Boot). `PORTING.md` is the contract:
+what the stack observes, how the port reproduces it, the deliberate differences and the
+parity results.
+
+## Communication language
+
+Use English for everything in this repository: responses, plans, docs, code comments, test
+names and commit messages, unless the user asks otherwise for a specific artifact.
+
+## Verification
+
+Run all three checks after every code change, before reporting work as done and before
+every commit. CI runs the same commands and fails on any of them.
+
+```bash
+cargo fmt --all
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+- Run them with the toolchain pinned in `rust-toolchain.toml` (rustup). Homebrew's `rust`
+  formula ignores that file and its older clippy misses lints that fail CI; on macOS run
+  cargo with `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
+- The integration tests start a disposable `postgres:16` container through `docker` (or use
+  `WAREHOUSE_TEST_DATABASE_URL`). Without Docker they are skipped with a message.
+- Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
+- When the Dockerfile, the migrations or runtime config change, also build the image and run
+  `scripts/native-smoke.sh warehouse-service-rs:local`, as CI does.
+
+## Behaviour contract
+
+- Paths, status codes, JSON field names and order, number and date formats must match the
+  Java service (`PORTING.md`, sections 2-4). Record any intentional difference in
+  `PORTING.md` section 11 and in a test.
+- `migrations/` holds the Java service's Flyway scripts byte for byte. Never edit an applied
+  migration: the checksums are validated against `flyway_schema_history`.
+- Keep the write order "validate locally, call the backend, then persist", and the lock order
+  `order_locks` row, then the parcel row, then stock items in product id order.
+- Do not change what other services see (the backend's internal API calls, the broker queue
+  and its failure semantics, the Compose healthcheck contract) without updating `PORTING.md`.
