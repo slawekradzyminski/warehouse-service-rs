@@ -1,0 +1,5 @@
+# Swaps the Rust image into an awesome-localstack stack (used with the stack's own verification
+# scripts, e.g. BROKER_VERIFY_EXTRA_FILES or `docker compose -f ... -f this file`).
+services:
+  warehouse-service:
+    image: ${RUST_IMAGE:-warehouse-service-rs:local}
