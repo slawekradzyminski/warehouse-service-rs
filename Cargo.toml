@@ -54,4 +54,4 @@ too_many_arguments = "allow"
 
 [profile.release]
 strip = true
-lto = true
+lto = "thin"
