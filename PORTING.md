@@ -252,7 +252,8 @@ relay or for the other consumers. Mapping of the JMS semantics:
 | JMS (Java) | AMQP (Rust) |
 | --- | --- |
 | Transacted session, commit after the database commit | `accepted` disposition after the database commit |
-| Rollback on any exception | `modified` with `delivery-failed=true`: the broker counts the attempt, waits the redelivery delay (1, 2, 4, 8 s) and dead-letters after 5 attempts |
+| Rollback on any exception | A malformed or unprocessable event, or a bug: `modified` with `delivery-failed=true`: the broker counts the attempt, waits the redelivery delay (1, 2, 4, 8 s) and dead-letters after 5 attempts |
+| (same rollback; a database outage dead-letters after ~15 s) | An infrastructure failure (database unreachable or failing, ledger not ready): retried in process after 1, 2, 4, 8 and 16 s, then `released`, which the broker redelivers without counting a failed delivery; such messages are never dead-lettered |
 | `TextMessage` body | `amqp-value` string body (Artemis converts core text messages) |
 | `traceparent` string property | application property `traceparent` |
 | `EVENTS_BROKER_CONCURRENCY` consumers | that many receiver links, each with link credit 1 |
@@ -345,6 +346,7 @@ Durations accept ISO-8601 (`PT5S`) and Spring's simple form (`10s`, `500ms`,
 | Area | Java 1.8.1 | Rust port | Why |
 | --- | --- | --- | --- |
 | Broker protocol | Artemis core (JMS), transacted session | AMQP 1.0 on the same acceptor and URL, `modified{delivery-failed}` on failure | No Rust core-protocol client; the observable semantics (queue, redelivery 1/2/4/8 s, DLQ after 5, groups) are the same (section 6, verified in section 12) |
+| Broker failures | Every exception rolls back and counts as a delivery attempt, so a database outage of ~15 s moves events to the DLQ | Infrastructure failures are retried in process, then `released` (not counted); only event or processing failures count towards the DLQ (section 6) | A short database outage must not dead-letter cancellations and restores |
 | Broker start | Listener runs from start-up; a delivery during the ledger import waits up to 5 min, then rolls back | Receivers attach once the ledger is ready | No delivery attempt is used up while importing (the Java comment's intent) |
 | Image | GraalVM native on `debian:trixie-slim`, ~70 MiB RSS | distroless `cc-debian13:nonroot` plus `bash`, ~8 MiB RSS, user 65532 | The brief's base image; `bash` keeps the stack's `/dev/tcp` healthchecks unchanged |
 | JVM arguments | `command: ["-Xmx64m"]` sets the heap | Ignored | Nothing to tune; the Compose files stay as they are |

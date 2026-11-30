@@ -9,9 +9,14 @@
 //! the cursor. A poison event (one whose own content cannot be handled) is logged and recorded
 //! as processed; any other failure stops the run with the cursor unchanged.
 //!
-//! Broker: every failure is reported to the broker, which redelivers and finally dead-letters
-//! the message; the cursor is left alone.
+//! Broker: an infrastructure failure (database unreachable, ledger not ready, any other
+//! database error) is retried in process (1, 2, 4, 8, 16 s); if it persists the message is
+//! `released`, which the broker redelivers without counting a failed delivery, so a database
+//! outage never dead-letters events. Any other failure (a malformed or unprocessable event, a
+//! bug) is reported as a failed delivery: the broker redelivers it and finally dead-letters it.
+//! The cursor is left alone.
 
+use std::future::Future;
 use std::time::Duration;
 
 use fe2o3_amqp::link::receiver::CreditMode;
@@ -40,6 +45,14 @@ const TYPES: [&str; 2] = [ORDER_CANCELLED, STOCK_RESTORE_REQUESTED];
 const PAGE_SIZE: i32 = 100;
 const MAX_PAGES_PER_RUN: usize = 10;
 const RECONNECT: Duration = Duration::from_secs(5);
+/// In-process waits before the retries of a delivery that failed for an infrastructure reason.
+const INFRASTRUCTURE_RETRIES: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 
 /// How a failure is treated (`EventFailures`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,7 +461,7 @@ pub async fn process_delivered(state: &AppState, event: &FeedEvent) -> ApiResult
                 ),
                 Ok(false) => {}
                 Err(error) => tracing::warn!(
-                    "Event {} ({} #{}) failed; the broker will redeliver it: {}",
+                    "Event {} ({} #{}) failed: {}",
                     event.id_text(),
                     event.kind(),
                     event.sequence,
@@ -459,6 +472,54 @@ pub async fn process_delivered(state: &AppState, event: &FeedEvent) -> ApiResult
         },
     )
     .await
+}
+
+/// How a broker delivery is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settlement {
+    /// Handled (or a duplicate): `accepted`.
+    Accept,
+    /// Not handled for a reason outside the event: `released`, redelivered without counting
+    /// a failed delivery.
+    Release,
+    /// Not handled because of the event itself or a bug: `modified{delivery-failed}`, counted
+    /// by the broker and dead-lettered after 5 attempts.
+    Fail,
+}
+
+/// Handles a delivery with `attempt`, retrying infrastructure failures after each of `waits`.
+pub async fn settle<F, Fut>(waits: &[Duration], mut attempt: F) -> Settlement
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ApiResult<()>>,
+{
+    let mut waits = waits.iter();
+    loop {
+        let error = match attempt().await {
+            Ok(()) => return Settlement::Accept,
+            Err(error) => error,
+        };
+        if classify(&error) != FailureKind::Infrastructure {
+            tracing::warn!(
+                "Event message failed and is rolled back for redelivery: {}",
+                error.message()
+            );
+            return Settlement::Fail;
+        }
+        let Some(wait) = waits.next() else {
+            tracing::warn!(
+                "Event message released for redelivery; the failure is not the event's: {}",
+                error.message()
+            );
+            return Settlement::Release;
+        };
+        tracing::warn!(
+            "Event message failed for a reason outside the event; retrying in {} s: {}",
+            wait.as_secs(),
+            error.message()
+        );
+        tokio::time::sleep(*wait).await;
+    }
 }
 
 /// `<address>::<address>.warehouse-service`: this service's queue by its fully qualified name.
@@ -553,22 +614,23 @@ async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
                 SimpleValue::String(text) => Some(text.clone()),
                 _ => None,
             });
-        let outcome = match body_text(delivery.body()) {
+        let parsed = match body_text(delivery.body()) {
             None => Err(ApiError::IllegalArgument(
                 "Event message is not a text message".into(),
             )),
-            Some(text) => match parse_message(&text, traceparent.as_deref()) {
-                Ok(event) => process_delivered(state, &event).await.map(|_| ()),
-                Err(error) => Err(error),
-            },
+            Some(text) => parse_message(&text, traceparent.as_deref()),
         };
-        let disposition = match outcome {
-            Ok(()) => receiver.accept(&delivery).await,
-            Err(error) => {
-                tracing::warn!(
-                    "Event message rolled back for redelivery: {}",
-                    error.message()
-                );
+        let settlement = settle(&INFRASTRUCTURE_RETRIES, || async {
+            match &parsed {
+                Ok(event) => process_delivered(state, event).await.map(|_| ()),
+                Err(error) => Err(error.clone()),
+            }
+        })
+        .await;
+        let disposition = match settlement {
+            Settlement::Accept => receiver.accept(&delivery).await,
+            Settlement::Release => receiver.release(&delivery).await,
+            Settlement::Fail => {
                 receiver
                     .modify(
                         &delivery,
@@ -662,6 +724,48 @@ mod tests {
         assert_eq!(parented.span_id.as_deref(), Some("c7ad6b7169203331"));
         assert!(parse_message("not json", None).is_err());
         assert!(parse_message(r#"{"sequence":1}"#, None).is_err());
+    }
+
+    async fn settled(failures: Vec<ApiError>) -> (Settlement, usize) {
+        let failures = std::sync::Mutex::new(failures.into_iter());
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let settlement = settle(&INFRASTRUCTURE_RETRIES, || async {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match failures.lock().unwrap().next() {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })
+        .await;
+        (settlement, attempts.into_inner())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_database_outage_is_retried_in_process_and_never_counts_as_a_failed_delivery() {
+        let down = || ApiError::DatabaseUnavailable("pool timed out".into());
+        assert_eq!(
+            settled(vec![down(), down(), down()]).await,
+            (Settlement::Accept, 4)
+        );
+        assert_eq!(
+            settled((0..10).map(|_| down()).collect()).await,
+            (Settlement::Release, 6)
+        );
+        let not_ready = ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Stock ledger is not ready");
+        assert_eq!(settled(vec![not_ready]).await, (Settlement::Accept, 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_events_and_bugs_count_as_failed_deliveries_at_once() {
+        assert_eq!(
+            settled(vec![ApiError::IllegalArgument("no orderId".into())]).await,
+            (Settlement::Fail, 1)
+        );
+        assert_eq!(
+            settled(vec![ApiError::Internal("bug".into())]).await,
+            (Settlement::Fail, 1)
+        );
+        assert_eq!(settled(vec![]).await, (Settlement::Accept, 1));
     }
 
     #[test]
