@@ -461,12 +461,17 @@ fn seed(backend: &Shared) {
 
 /// An RS256 access token the fake backend's JWKS verifies.
 pub fn token(username: &str, roles: &[&str]) -> String {
-    sign(KEY, KID, username, roles)
+    sign(KEY, KID, username, roles, true)
 }
 
 /// A token signed with another key under the same `kid`.
 pub fn forged_token(username: &str, roles: &[&str]) -> String {
-    sign(OTHER_KEY, KID, username, roles)
+    sign(OTHER_KEY, KID, username, roles, true)
+}
+
+/// A correctly signed token without an `exp` claim (the backend always sets one).
+pub fn token_without_expiry(username: &str, roles: &[&str]) -> String {
+    sign(KEY, KID, username, roles, false)
 }
 
 fn encoding_key(pem: &str) -> EncodingKey {
@@ -475,17 +480,15 @@ fn encoding_key(pem: &str) -> EncodingKey {
     EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes())
 }
 
-fn sign(key: &str, kid: &str, username: &str, roles: &[&str]) -> String {
+fn sign(key: &str, kid: &str, username: &str, roles: &[&str], expires: bool) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some(kid.to_owned());
-    let exp = chrono::Utc::now().timestamp() + 600;
     let auth: Vec<Value> = roles.iter().map(|r| json!({"authority": r})).collect();
-    jsonwebtoken::encode(
-        &header,
-        &json!({"sub": username, "auth": auth, "exp": exp}),
-        &encoding_key(key),
-    )
-    .unwrap()
+    let mut claims = json!({"sub": username, "auth": auth});
+    if expires {
+        claims["exp"] = json!(chrono::Utc::now().timestamp() + 600);
+    }
+    jsonwebtoken::encode(&header, &claims, &encoding_key(key)).unwrap()
 }
 
 pub fn admin() -> String {

@@ -7,7 +7,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestApp, admin, client, forged_token, operator, token};
+use common::{TestApp, admin, client, forged_token, operator, token, token_without_expiry};
 use serde_json::{Value, json};
 use warehouse_service_rs::{events, notifications, stock, tracking};
 
@@ -67,6 +67,16 @@ async fn security_chains_match_the_java_service() {
         .get("/api/v1/warehouse/locations", &token("x", &["SCOPE_read"]))
         .await;
     assert_eq!(no_roles.status, 401);
+    let never_expires = app
+        .get(
+            "/api/v1/warehouse/locations",
+            &token_without_expiry("admin", &["ROLE_ADMIN"]),
+        )
+        .await;
+    assert_eq!(
+        (never_expires.status, never_expires.body),
+        (401, json!({"message": "Invalid or expired token"}))
+    );
     let user_on_stock = app.get("/internal/v1/stock/items/1", &admin()).await;
     assert_eq!(
         (user_on_stock.status, user_on_stock.body),

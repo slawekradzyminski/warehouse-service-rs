@@ -358,6 +358,7 @@ Durations accept ISO-8601 (`PT5S`) and Spring's simple form (`10s`, `500ms`,
 | Validation with two failing rules on one field | Hibernate Validator picks either message (both observed in the parity runs) | Always the same one | Java is nondeterministic here |
 | JSON coercion | Jackson accepts `"42"` for a number and `1.0` for an int | Rejected with the Spring Boot 400 page | No consumer relies on coercion; strict types catch client bugs |
 | Reorder suggestions | `lowStockThreshold` above 536870911 overflows `int` (negative suggestions); the incoming sum is truncated to `int` | 400 `{"error":"lowStockThreshold must be at most 536870911"}`; sums computed in 64 bits | No silent overflow |
+| Access tokens without `exp` | Accepted (jjwt checks `exp` only when present) | 401 "Invalid or expired token" | The backend always sets `exp`; a token without one would never expire |
 | Feed event without `id` | Stalls the feed (`existsById(null)` fails every run) | Logged and skipped (the cursor moves on) | A stalled feed helps nobody |
 | Backend calls and transactions | Backend calls inside `@Transactional`, holding a connection and the order's row lock | No call while a connection is held; an in-process per-order guard spans the call and the two transactions around it (section 4) | Slow backend calls exhausted the 3-connection pool and the stock API answered 503 at checkout |
 | Pool | A request waits 5 s for a connection, opening one may take 30 s in the background | 5 s for both | sqlx bounds the whole acquire |

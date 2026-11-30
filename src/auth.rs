@@ -146,7 +146,7 @@ impl KeyCache {
         Ok(key)
     }
 
-    /// Verifies signature and expiry and builds the caller.
+    /// Verifies signature and expiry (`exp` is required) and builds the caller.
     ///
     /// # Errors
     /// 401 "Invalid or expired token" for any invalid token; 503 when the keys cannot be fetched.
@@ -165,7 +165,8 @@ impl KeyCache {
         validation.validate_exp = true;
         validation.validate_nbf = true;
         validation.validate_aud = false;
-        validation.required_spec_claims = HashSet::new();
+        // The backend always sets `exp`; a token without one would never expire.
+        validation.required_spec_claims = HashSet::from(["exp".to_owned()]);
         let claims = jsonwebtoken::decode::<Value>(token, &key, &validation)
             .map_err(|_| invalid())?
             .claims;
