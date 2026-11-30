@@ -108,7 +108,10 @@ fn order_id(event: &FeedEvent) -> ApiResult<i64> {
         Some(Value::Number(number)) => number
             .as_i64()
             .or_else(|| {
-                #[allow(clippy::cast_possible_truncation)] // Number.longValue() truncates too
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "Number.longValue() truncates too"
+                )]
                 number.as_f64().map(|f| f as i64)
             })
             .ok_or_else(|| {

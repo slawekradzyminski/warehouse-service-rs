@@ -254,7 +254,10 @@ fn java_hash_map(entries: Vec<(String, String)>) -> Value {
         capacity *= 2;
     }
     let bucket = |key: &str| {
-        #[allow(clippy::cast_sign_loss)] // Java's hash is reinterpreted bit for bit
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "Java's hash is reinterpreted bit for bit"
+        )]
         let hash = java_hash_code(key) as u32;
         (hash ^ (hash >> 16)) & (capacity - 1)
     };

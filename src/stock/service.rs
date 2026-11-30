@@ -216,7 +216,6 @@ impl AdjustmentRequest {
 pub struct InitialStockRequest {
     pub initial_quantity: Option<i32>,
     pub actor: Option<String>,
-    #[allow(dead_code)] // only correlates the call, as in the Java DTO
     pub request_id: Option<Uuid>,
 }
 
@@ -412,6 +411,10 @@ async fn lock_reservation(conn: &mut PgConnection, id: Uuid) -> ApiResult<Option
 ///
 /// # Errors
 /// 400/404/409/503 as listed in PORTING.md.
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the Java service's reserve method: validate, lock, persist in one transaction"
+)]
 pub async fn reserve(state: &AppState, request: &ReserveRequest) -> ApiResult<ReservationDto> {
     state.readiness.require()?;
     let reservation_id = request.reservation_id.unwrap_or_default();

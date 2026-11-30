@@ -128,7 +128,6 @@ pub async fn exists_for_order(conn: &mut PgConnection, order_id: i64) -> ApiResu
 }
 
 /// Inserts a new parcel (version 0, created and updated now) and returns it.
-#[allow(clippy::too_many_arguments)] // mirrors the entity builder
 pub async fn insert(
     conn: &mut PgConnection,
     order_id: i64,

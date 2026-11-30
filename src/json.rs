@@ -76,7 +76,6 @@ pub mod ldt_opt {
     use chrono::NaiveDateTime;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    #[allow(clippy::ref_option)] // serde's `with` passes `&Option<T>`
     pub fn serialize<S: Serializer>(
         value: &Option<NaiveDateTime>,
         serializer: S,

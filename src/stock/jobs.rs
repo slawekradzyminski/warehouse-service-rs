@@ -32,6 +32,10 @@ const ORDER_CANCELLATION: &str = "Order cancellation";
 ///
 /// # Errors
 /// A backend or database failure (the caller retries with backoff).
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the Java ledger import step by step"
+)]
 pub async fn import_ledger(state: &AppState) -> ApiResult<usize> {
     if has_data(&mut *state.pool.acquire().await?).await? {
         tracing::info!("Stock ledger present; no import needed");
@@ -418,7 +422,10 @@ pub struct StockRestore {
 fn number_as_long(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
-            #[allow(clippy::cast_possible_truncation)] // Number.longValue() truncates too
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "Number.longValue() truncates too"
+            )]
             number.as_f64().map(|f| f as i64)
         }),
         _ => None,
@@ -460,7 +467,10 @@ pub fn parse_restore(event: &FeedEvent) -> ApiResult<StockRestore> {
         if !(1.0..=f64::from(i32::MAX)).contains(&quantity) {
             return Err(malformed(format!("invalid line {entry}")));
         }
-        #[allow(clippy::cast_possible_truncation)] // in range, checked above; intValue() truncates
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "in range, checked above; intValue() truncates"
+        )]
         let quantity = quantity as i32;
         let total =
             i64::from(quantities.get(&product_id).copied().unwrap_or(0)) + i64::from(quantity);

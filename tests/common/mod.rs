@@ -169,6 +169,10 @@ const FORWARD: [&str; 6] = [
     "DELIVERED",
 ];
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one route per endpoint of the backend's internal API"
+)]
 fn backend_router(shared: Shared) -> Router {
     fn guard(state: &Shared, headers: &axum::http::HeaderMap) -> Option<Response> {
         let mut backend = state.lock().unwrap();

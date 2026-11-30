@@ -257,6 +257,10 @@ pub async fn create(
 ///
 /// # Errors
 /// See above; 503 before the ledger is initialised.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the Java service's receive method one to one"
+)]
 pub async fn receive(
     conn: &mut PgConnection,
     readiness: &Readiness,

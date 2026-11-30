@@ -62,7 +62,10 @@ pub struct TracingConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one switch per job, as in application.yml
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per job, as in application.yml"
+)]
 pub struct Config {
     pub port: u16,
     pub database: DatabaseConfig,
@@ -148,6 +151,10 @@ impl Config {
     ///
     /// # Errors
     /// See [`Config::from_env`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one block per application.yml section, read in the same order"
+    )]
     pub fn from_vars(vars: &HashMap<String, String>) -> Result<Self, String> {
         let env = Env { vars };
         let profiles: Vec<String> = env

@@ -27,7 +27,8 @@ cargo test --locked
   the one on `WAREHOUSE_TEST_POSTGRES_PORT`). Without Docker each test prints `SKIPPED <name>`
   to stderr and passes; with `CI` (set by GitHub Actions) or `WAREHOUSE_TESTS_REQUIRE_DB` set
   it fails instead, so CI never passes without running them.
-- Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
+- Silence a lint per item with `#[expect(..., reason = "...")]`. Use `#[allow(...)]` only where
+  the lint does not fire on every build (cfg-dependent, macro-generated), with a comment saying why.
 - When the Dockerfile, the migrations or runtime config change, also build the image and run
   `scripts/native-smoke.sh warehouse-service-rs:local`, as CI does.
 

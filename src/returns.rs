@@ -231,7 +231,6 @@ struct ReturnRow {
     customer_comment: Option<String>,
     resolution_note: Option<String>,
     refund_amount: Option<Decimal>,
-    #[allow(dead_code)] // read for completeness; updates increment it in SQL
     version: i64,
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,
@@ -359,6 +358,10 @@ fn require(row: &ReturnRow, action: &str, expected: ReturnStatus) -> ApiResult<(
 ///
 /// # Errors
 /// 400/404/409/503 as listed in PORTING.md.
+#[expect(
+    clippy::too_many_lines,
+    reason = "mirrors the Java service's create method: validate, lock, mirror, persist in one transaction"
+)]
 pub async fn create(
     state: &AppState,
     username: &str,

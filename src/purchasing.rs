@@ -356,7 +356,6 @@ struct PoRow {
     status: PurchaseOrderStatus,
     note: Option<String>,
     created_by: String,
-    #[allow(dead_code)] // updates increment it in SQL
     version: i64,
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,

@@ -30,12 +30,12 @@ use crate::{purchasing, returns, stock, tracking};
 
 type Reply = ApiResult<Response>;
 
-#[allow(clippy::unnecessary_wraps)] // the handlers' common return type
+#[expect(clippy::unnecessary_wraps, reason = "the handlers' common return type")]
 fn ok<T: serde::Serialize>(value: &T) -> Reply {
     Ok(axum::Json(value).into_response())
 }
 
-#[allow(clippy::unnecessary_wraps)] // the handlers' common return type
+#[expect(clippy::unnecessary_wraps, reason = "the handlers' common return type")]
 fn created<T: serde::Serialize>(value: &T) -> Reply {
     Ok((StatusCode::CREATED, axum::Json(value)).into_response())
 }
@@ -209,7 +209,10 @@ fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send + 'static>) -> Respon
     CatchPanicLayer::custom(panic_response as fn(Box<dyn Any + Send + 'static>) -> Response)
 }
 
-#[allow(clippy::needless_pass_by_value)] // the signature `CatchPanicLayer::custom` calls
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the signature `CatchPanicLayer::custom` calls"
+)]
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
     tracing::error!(
         "Request failed: the handler panicked: {}",

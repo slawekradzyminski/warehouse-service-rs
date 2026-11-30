@@ -128,6 +128,10 @@ async fn a_token_signed_outside_the_crate_is_verified() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flow end to end, as in the Java flow test"
+)]
 #[tokio::test]
 async fn an_operator_drives_an_order_from_queue_to_delivery() {
     let app = app!();
@@ -779,6 +783,10 @@ async fn purchase_orders_book_receipts_in_the_ledger_once() {
     assert_eq!(taken.body["message"], "Supplier name already exists");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flow end to end, as in the Java flow test"
+)]
 #[tokio::test]
 async fn the_stock_api_reserves_confirms_releases_and_adjusts() {
     let app = app!();

@@ -107,11 +107,11 @@ async fn prometheus(State(state): State<AppState>) -> Response {
     if !state.config.exposes("prometheus") {
         return not_exposed();
     }
-    #[allow(clippy::cast_precision_loss)] // row counts stay far below 2^52
+    #[expect(clippy::cast_precision_loss, reason = "row counts stay far below 2^52")]
     let pending = notifications::count_pending(&state)
         .await
         .map_or(f64::NAN, |n| n as f64);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "row counts stay far below 2^52")]
     let levels = jobs::count_pending_levels(&state)
         .await
         .map_or(f64::NAN, |n| n as f64);

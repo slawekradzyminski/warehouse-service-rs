@@ -76,7 +76,10 @@ pub fn checksum(sql: &str) -> i32 {
             rest = &rest[1..];
         }
     }
-    #[allow(clippy::cast_possible_wrap)] // Flyway stores the CRC as a signed int, bit for bit
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "Flyway stores the CRC as a signed int, bit for bit"
+    )]
     let value = crc.finalize() as i32;
     value
 }
@@ -159,6 +162,10 @@ pub async fn migrate(config: &DatabaseConfig) -> Result<(), MigrationError> {
     result
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Flyway's migrate run (schema and history creation, validation, apply) kept together, in order"
+)]
 async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationError> {
     let schema_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")

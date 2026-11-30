@@ -43,14 +43,11 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# The library exists for the integration tests of this one binary; its error cases are the
-# HTTP contract, documented per endpoint in PORTING.md rather than on every function.
+# Applications, not published libraries: no caller needs `#[must_use]` hints or
+# `# Errors`/`# Panics` sections on every public function of internal modules.
+must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-# Service functions mirror the Java service's methods one to one (validate, lock, mirror,
-# persist in one transaction), which keeps them comparable with the original.
-too_many_lines = "allow"
-too_many_arguments = "allow"
 
 [profile.release]
 strip = true

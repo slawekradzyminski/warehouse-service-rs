@@ -524,6 +524,10 @@ async fn mirror(
 }
 
 /// Validates, mirrors, applies and saves one parcel transition.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the Java service's transition method one to one"
+)]
 pub async fn transition(
     state: &AppState,
     conn: &mut PgConnection,

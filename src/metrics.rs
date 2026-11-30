@@ -57,7 +57,7 @@ fn double(value: f64) -> String {
     }
 }
 
-#[allow(clippy::cast_precision_loss)] // counters stay far below 2^52
+#[expect(clippy::cast_precision_loss, reason = "counters stay far below 2^52")]
 fn count(value: u64) -> f64 {
     value as f64
 }
