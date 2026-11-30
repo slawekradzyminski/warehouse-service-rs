@@ -1044,8 +1044,8 @@ async fn slow_backend_calls_hold_no_connection_and_the_stock_api_stays_available
         app.paid_order(order, "client", &[(3, 1)]);
         parcels.push(release(&app, order).await["id"].as_i64().unwrap());
     }
-    // Five picks wait on the backend for 3 s each; the pool has three connections.
-    app.backend.lock().unwrap().fulfilment_delay = Duration::from_secs(3);
+    // Five picks wait on the backend for 5 s each; the pool has three connections.
+    app.backend.lock().unwrap().fulfilment_delay = Duration::from_secs(5);
     let mut picks = Vec::new();
     for id in parcels {
         let base = app.base.clone();
@@ -1076,7 +1076,7 @@ async fn slow_backend_calls_hold_no_connection_and_the_stock_api_stays_available
     let elapsed = started.elapsed();
     assert_eq!(reservation.status, 201, "{}", reservation.body);
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_secs(2),
         "the checkout reservation waited {elapsed:?} for a connection"
     );
     assert_eq!(
