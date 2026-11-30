@@ -25,6 +25,7 @@ md-5 = "0.10"
 crc32fast = "1"
 hex = "0.4"
 rand = "0.9"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 opentelemetry = "0.31"

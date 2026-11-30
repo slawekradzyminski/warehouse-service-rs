@@ -107,6 +107,30 @@ pub fn pool(config: &DatabaseConfig) -> PgPool {
 
 const HISTORY: &str = "flyway_schema_history";
 
+/// Why the schema could not be migrated (start-up stops).
+#[derive(Debug, thiserror::Error)]
+pub enum MigrationError {
+    #[error("Cannot connect to the database: {0}")]
+    Connect(#[source] sqlx::Error),
+    #[error("{0}")]
+    Database(#[from] sqlx::Error),
+    #[error("Detected failed migration to version {version}; repair the schema history")]
+    Failed { version: String },
+    #[error(
+        "Migration checksum mismatch for migration version {version}: applied {applied:?}, local {local}"
+    )]
+    ChecksumMismatch {
+        version: String,
+        applied: Option<i32>,
+        local: i32,
+    },
+    #[error("Migration {script} failed: {source}")]
+    Script {
+        script: &'static str,
+        source: sqlx::Error,
+    },
+}
+
 /// Flyway's advisory lock number for the history table.
 fn lock_number() -> i64 {
     77_431_708_279_161 + i64::from(java_hash_code(&format!("\"{SCHEMA}\".\"{HISTORY}\"")))
@@ -116,15 +140,14 @@ fn lock_number() -> i64 {
 ///
 /// # Errors
 /// A database failure, or an applied migration whose checksum differs from the local script.
-pub async fn migrate(config: &DatabaseConfig) -> Result<(), String> {
+pub async fn migrate(config: &DatabaseConfig) -> Result<(), MigrationError> {
     let mut connection = PgConnection::connect_with(&connect_options(config))
         .await
-        .map_err(|e| format!("Cannot connect to the database: {e}"))?;
+        .map_err(MigrationError::Connect)?;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(lock_number())
         .execute(&mut connection)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let result = migrate_locked(&mut connection).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(lock_number())
@@ -133,18 +156,15 @@ pub async fn migrate(config: &DatabaseConfig) -> Result<(), String> {
     result
 }
 
-async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
-    let error = |e: sqlx::Error| e.to_string();
+async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationError> {
     let schema_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
             .bind(SCHEMA)
             .fetch_one(&mut *connection)
-            .await
-            .map_err(error)?;
+            .await?;
     let user: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(&mut *connection)
-        .await
-        .map_err(error)?;
+        .await?;
     let history_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)",
     )
@@ -152,14 +172,13 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
     .bind(HISTORY)
     .fetch_one(&mut *connection)
     .await
-    .map_err(error)?;
+    ?;
     if !history_exists {
-        let mut tx = connection.begin().await.map_err(error)?;
+        let mut tx = connection.begin().await?;
         if !schema_exists {
             sqlx::raw_sql(&format!("CREATE SCHEMA \"{SCHEMA}\""))
                 .execute(&mut *tx)
-                .await
-                .map_err(error)?;
+                .await?;
         }
         sqlx::raw_sql(&format!(
             "CREATE TABLE \"{SCHEMA}\".\"{HISTORY}\" (\n\
@@ -179,7 +198,7 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
         ))
         .execute(&mut *tx)
         .await
-        .map_err(error)?;
+        ?;
         if !schema_exists {
             sqlx::query(&format!(
                 "INSERT INTO \"{SCHEMA}\".\"{HISTORY}\" (installed_rank, version, description, type, script, \
@@ -190,9 +209,9 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
             .bind(&user)
             .execute(&mut *tx)
             .await
-            .map_err(error)?;
+            ?;
         }
-        tx.commit().await.map_err(error)?;
+        tx.commit().await?;
         tracing::info!("Created schema history table \"{SCHEMA}\".\"{HISTORY}\"");
     }
 
@@ -201,7 +220,7 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
     ))
     .fetch_all(&mut *connection)
     .await
-    .map_err(error)?;
+    ?;
     let mut next_rank = 1;
     let mut done: Vec<String> = Vec::new();
     for row in &applied {
@@ -212,17 +231,16 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
         let success: bool = row.get("success");
         let Some(version) = version else { continue };
         if !success {
-            return Err(format!(
-                "Detected failed migration to version {version}; repair the schema history"
-            ));
+            return Err(MigrationError::Failed { version });
         }
         if let Some(migration) = MIGRATIONS.iter().find(|m| m.version == version)
             && checksum != Some(migration.checksum())
         {
-            return Err(format!(
-                "Migration checksum mismatch for migration version {version}: applied {checksum:?}, local {}",
-                migration.checksum()
-            ));
+            return Err(MigrationError::ChecksumMismatch {
+                version,
+                applied: checksum,
+                local: migration.checksum(),
+            });
         }
         done.push(version);
     }
@@ -231,11 +249,14 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
             continue;
         }
         let started = Instant::now();
-        let mut tx = connection.begin().await.map_err(error)?;
+        let mut tx = connection.begin().await?;
         sqlx::raw_sql(migration.sql)
             .execute(&mut *tx)
             .await
-            .map_err(|e| format!("Migration {} failed: {e}", migration.script))?;
+            .map_err(|source| MigrationError::Script {
+                script: migration.script,
+                source,
+            })?;
         let millis = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
         sqlx::query(&format!(
             "INSERT INTO \"{SCHEMA}\".\"{HISTORY}\" (installed_rank, version, description, type, script, \
@@ -250,8 +271,8 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
         .bind(millis)
         .execute(&mut *tx)
         .await
-        .map_err(error)?;
-        tx.commit().await.map_err(error)?;
+        ?;
+        tx.commit().await?;
         tracing::info!(
             "Migrating schema \"{SCHEMA}\" to version \"{} - {}\"",
             migration.version,
@@ -265,6 +286,29 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_errors_keep_their_messages_and_causes() {
+        let mismatch = MigrationError::ChecksumMismatch {
+            version: "7".into(),
+            applied: Some(1),
+            local: 2,
+        };
+        assert_eq!(
+            mismatch.to_string(),
+            "Migration checksum mismatch for migration version 7: applied Some(1), local 2"
+        );
+        let script = MigrationError::Script {
+            script: "V1__warehouse_schema.sql",
+            source: sqlx::Error::PoolTimedOut,
+        };
+        assert!(
+            script
+                .to_string()
+                .starts_with("Migration V1__warehouse_schema.sql failed: ")
+        );
+        assert!(std::error::Error::source(&script).is_some());
+    }
 
     #[test]
     fn descriptions_follow_flyway() {

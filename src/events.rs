@@ -575,7 +575,25 @@ async fn consume_forever(state: AppState, index: usize) {
     }
 }
 
-async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
+/// Why a broker listener lost its connection (it reconnects after 5 s).
+#[derive(Debug, thiserror::Error)]
+pub enum BrokerError {
+    #[error("connection: {0}")]
+    Connection(#[from] fe2o3_amqp::connection::OpenError),
+    #[error("session: {0}")]
+    Session(#[from] fe2o3_amqp::session::BeginError),
+    #[error("attach to {queue}: {source}")]
+    Attach {
+        queue: String,
+        source: fe2o3_amqp::link::ReceiverAttachError,
+    },
+    #[error("receive: {0}")]
+    Receive(#[from] fe2o3_amqp::link::RecvError),
+    #[error("disposition: {0}")]
+    Disposition(#[from] fe2o3_amqp::link::DispositionError),
+}
+
+async fn consume_once(state: &AppState, index: usize) -> Result<(), BrokerError> {
     let broker = &state.config.broker;
     let url = format!("amqp://{}:{}", broker.host, broker.port);
     let mut connection = Connection::builder()
@@ -585,11 +603,8 @@ async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
             password: broker.password.expose().to_owned(),
         })
         .open(url.as_str())
-        .await
-        .map_err(|e| format!("connection: {e}"))?;
-    let mut session = Session::begin(&mut connection)
-        .await
-        .map_err(|e| format!("session: {e}"))?;
+        .await?;
+    let mut session = Session::begin(&mut connection).await?;
     let queue = queue_of(&broker.address);
     let mut receiver = Receiver::builder()
         .name(format!("{CONSUMER}-{index}"))
@@ -598,12 +613,15 @@ async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
         .credit_mode(CreditMode::Auto(1))
         .attach(&mut session)
         .await
-        .map_err(|e| format!("attach to {queue}: {e}"))?;
+        .map_err(|source| BrokerError::Attach {
+            queue: queue.clone(),
+            source,
+        })?;
     tracing::info!("Event broker listener {index} attached to {queue}");
     let result = loop {
         let delivery = match receiver.recv::<Body<AmqpValue>>().await {
             Ok(delivery) => delivery,
-            Err(error) => break Err(format!("receive: {error}")),
+            Err(error) => break Err(error.into()),
         };
         let traceparent = delivery
             .message()
@@ -644,7 +662,7 @@ async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
             }
         };
         if let Err(error) = disposition {
-            break Err(format!("disposition: {error}"));
+            break Err(error.into());
         }
     };
     let _ = receiver.close().await;
