@@ -230,7 +230,7 @@ namespace): `refund-<returnId>`, `return-<returnId>` and
 Every scheduled job waits one interval before its first run (fixed delay).
 A scheduled run that panics is logged and the schedule continues; the continuous tasks
 (notification dispatch, stock level push, ledger import, broker listeners) are supervised and
-restarted after a panic (1 s, doubling up to 1 min).
+restarted after a panic (1 s, doubling up to 1 min; back to 1 s after a run of 1 min or more).
 
 ## 6. Event transports and the broker
 

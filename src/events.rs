@@ -681,7 +681,7 @@ pub fn start_broker(state: &AppState) {
         state.readiness.wait().await;
         for index in 0..state.config.broker.concurrency {
             let state = state.clone();
-            crate::supervisor::supervise("event broker listener", move || {
+            crate::supervise::supervise("event broker listener", move || {
                 consume_forever(state.clone(), index)
             });
         }

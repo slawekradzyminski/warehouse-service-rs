@@ -159,7 +159,7 @@ pub fn start_import(state: &AppState) {
         return;
     }
     let state = state.clone();
-    crate::supervisor::supervise("stock ledger import", move || {
+    crate::supervise::supervise("stock ledger import", move || {
         let state = state.clone();
         async move { import_until_ready(&state).await }
     });

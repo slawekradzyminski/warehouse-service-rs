@@ -23,7 +23,7 @@ pub mod purchasing;
 pub mod returns;
 pub mod routes;
 pub mod stock;
-pub mod supervisor;
+pub mod supervise;
 pub mod telemetry;
 pub mod tracking;
 
@@ -139,7 +139,7 @@ fn every<F, Fut>(
             tokio::time::sleep(interval).await;
             let scope = correlation::for_job(span);
             let ok =
-                supervisor::catch(name, correlation::run(scope.clone(), job(state.clone()))).await;
+                supervise::catch(name, correlation::run(scope.clone(), job(state.clone()))).await;
             correlation::end_span(&scope, (!ok).then_some("panicked"));
         }
     });
@@ -150,11 +150,11 @@ fn every<F, Fut>(
 pub fn start_background(state: &AppState) {
     let config = &state.config;
     let dispatch = state.clone();
-    supervisor::supervise("notification dispatch", move || {
+    supervise::supervise("notification dispatch", move || {
         notifications::dispatch_loop(dispatch.clone())
     });
     let levels = state.clone();
-    supervisor::supervise("stock level push", move || {
+    supervise::supervise("stock level push", move || {
         stock::jobs::level_loop(levels.clone())
     });
     if config.events_enabled && config.transport == Transport::Feed {

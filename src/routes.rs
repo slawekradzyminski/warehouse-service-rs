@@ -216,7 +216,7 @@ fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send + 'static>) -> Respon
 fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
     tracing::error!(
         "Request failed: the handler panicked: {}",
-        crate::supervisor::panic_message(payload.as_ref())
+        crate::supervise::panic_message(payload.as_ref())
     );
     error::boot_error(StatusCode::INTERNAL_SERVER_ERROR)
 }
