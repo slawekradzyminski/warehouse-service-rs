@@ -29,7 +29,12 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check dependencies (advisories, licences, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
       - name: Test (unit and integration, Postgres in Docker)
+        # GitHub sets CI=true: without Docker the integration tests fail instead of skipping.
         run: cargo test --locked
       - name: Build runtime image
         run: docker build --tag warehouse-service-rs:ci .
