@@ -18,25 +18,25 @@ rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
-jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
-sha2 = "0.10"
-md-5 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+sha2 = "0.11"
+md-5 = "0.11"
 crc32fast = "1"
 hex = "0.4"
-rand = "0.9"
+rand = "0.10"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-opentelemetry = "0.31"
-opentelemetry_sdk = { version = "0.31", features = ["trace"] }
-opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 fe2o3-amqp = "0.18"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-rsa = "0.9"
-base64 = "0.22"
+# PEM keys sign the test tokens.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 
 [lints.rust]
 unsafe_code = "forbid"

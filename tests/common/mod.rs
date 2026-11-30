@@ -16,11 +16,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use rsa::pkcs8::DecodePrivateKey;
-use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
 use warehouse_service_rs::clock::Clock;
 use warehouse_service_rs::config::Config;
@@ -30,6 +26,8 @@ pub const BACKEND_TOKEN: &str = "test-backend-service-token";
 const CONTAINER: &str = "warehouse-rs-tests-postgres";
 const KEY: &str = include_str!("../fixtures/test-signing-key.pem");
 const OTHER_KEY: &str = include_str!("../fixtures/other-key.pem");
+/// The base64url modulus of `test-signing-key.pem` (`openssl rsa -noout -modulus`), as the JWKS serves it.
+const MODULUS: &str = include_str!("../fixtures/test-signing-key.n");
 pub const KID: &str = "test-key";
 
 /// The host port of the shared test Postgres, started on first use; `None` without Docker.
@@ -186,10 +184,7 @@ fn backend_router(shared: Shared) -> Router {
     }
     Router::new()
         .route("/internal/v1/jwks.json", get(|| async {
-            let key = rsa::RsaPrivateKey::from_pkcs8_pem(KEY).unwrap();
-            let n = URL_SAFE_NO_PAD.encode(key.n().to_bytes_be());
-            let e = URL_SAFE_NO_PAD.encode(key.e().to_bytes_be());
-            axum::Json(json!({"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID, "n": n, "e": e}]}))
+            axum::Json(json!({"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID, "n": MODULUS.trim(), "e": "AQAB"}]}))
         }))
         .route("/internal/v1/orders", get(|State(s): State<Shared>, headers: axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
             if let Some(r) = guard(&s, &headers) { return r; }
@@ -496,9 +491,7 @@ pub fn token_without_expiry(username: &str, roles: &[&str]) -> String {
 }
 
 fn encoding_key(pem: &str) -> EncodingKey {
-    use rsa::pkcs1::EncodeRsaPrivateKey;
-    let key = rsa::RsaPrivateKey::from_pkcs8_pem(pem).unwrap();
-    EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes())
+    EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap()
 }
 
 fn sign(key: &str, kid: &str, username: &str, roles: &[&str], expires: bool) -> String {

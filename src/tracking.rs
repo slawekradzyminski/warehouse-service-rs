@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use chrono::NaiveDateTime;
-use rand::Rng;
+use rand::RngExt;
 use serde::Serialize;
 use sqlx::PgConnection;
 
