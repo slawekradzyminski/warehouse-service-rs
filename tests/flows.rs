@@ -1093,3 +1093,19 @@ async fn slow_backend_calls_hold_no_connection_and_the_stock_api_stays_available
     }
     assert_eq!(app.state.order_guards.live(), 0);
 }
+
+#[tokio::test]
+async fn http_metrics_label_custom_methods_as_other_and_unmatched_paths_by_pattern() {
+    let app = app!();
+    for method in ["FOO1", "FOO2", "BREW"] {
+        app.call(method, "/actuator/health", None, None).await;
+        app.call(method, &format!("/no/such/path/{method}"), None, None)
+            .await;
+    }
+    let scrape = app.call("GET", "/actuator/prometheus", None, None).await;
+    let body = scrape.body.as_str().unwrap();
+    assert!(body.contains("method=\"OTHER\""), "{body}");
+    for raw in ["FOO1", "FOO2", "BREW", "/no/such/path"] {
+        assert!(!body.contains(raw), "{raw} leaked into a label: {body}");
+    }
+}

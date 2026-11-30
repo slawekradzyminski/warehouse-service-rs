@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{MatchedPath, Request, State};
+use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -203,9 +204,28 @@ pub async fn remember_route(request: Request, next: Next) -> Response {
     response
 }
 
-/// Times every request under its route template (`/api/v1/warehouse/shipments/{id}`).
+/// The `method` label: a standard method, or `OTHER` (any token is a valid method, so the raw
+/// value would let unauthenticated clients create label values without bound).
+#[must_use]
+pub fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        Method::TRACE => "TRACE",
+        Method::CONNECT => "CONNECT",
+        _ => "OTHER",
+    }
+}
+
+/// Times every request under its route template (`/api/v1/warehouse/shipments/{id}`); requests
+/// that matched no route are counted under `/**` (404) or `UNKNOWN`, never under their path.
 pub async fn track(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let method = request.method().as_str().to_owned();
+    let method = method_label(request.method());
     let started = Instant::now();
     let response = next.run(request).await;
     let status = response.status().as_u16();
@@ -220,15 +240,25 @@ pub async fn track(State(state): State<AppState>, request: Request, next: Next) 
         None if status == 404 => "/**".to_owned(),
         None => "UNKNOWN".to_owned(),
     };
-    state
-        .metrics
-        .record(&method, uri, status, started.elapsed());
+    state.metrics.record(method, uri, status, started.elapsed());
     response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_standard_methods_share_one_label() {
+        assert_eq!(method_label(&Method::GET), "GET");
+        assert_eq!(method_label(&Method::DELETE), "DELETE");
+        for custom in ["FOO", "X-RANDOM-1", "get"] {
+            assert_eq!(
+                method_label(&Method::from_bytes(custom.as_bytes()).unwrap()),
+                "OTHER"
+            );
+        }
+    }
 
     #[test]
     fn values_print_like_java_doubles() {

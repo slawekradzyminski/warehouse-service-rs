@@ -328,6 +328,9 @@ Durations accept ISO-8601 (`PT5S`) and Spring's simple form (`10s`, `500ms`,
   `stock_reservations_reaped_total`, `http_server_requests_seconds`
   (`_count`, `_sum`, `_max` by `method`, `uri`, `status`, `outcome`,
   `exception`), `process_uptime_seconds`, `process_start_time_seconds`.
+  `uri` is the matched route template (`/**` for a 404, `UNKNOWN` for any other unmatched
+  request); `method` is a standard method or `OTHER`, so clients cannot create label values
+  (the server span name uses the same method value).
 
 ## 10. Container contract
 

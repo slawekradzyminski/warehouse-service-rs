@@ -221,7 +221,7 @@ async fn correlate(request: Request, next: Next) -> Response {
         };
         (header(REQUEST_ID_HEADER), header(TRACEPARENT_HEADER))
     };
-    let method = request.method().as_str().to_lowercase();
+    let method = metrics::method_label(request.method()).to_lowercase();
     let scope = correlation::for_request(
         request_id.as_deref(),
         traceparent.as_deref(),
