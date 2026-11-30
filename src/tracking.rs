@@ -550,9 +550,10 @@ pub async fn track_order(
 pub async fn track_public(state: &AppState, raw: &str) -> ApiResult<PublicTrackingDto> {
     let number = raw.trim().to_uppercase();
     let mut conn = state.pool.acquire().await?;
-    let shipment: Option<Shipment> = sqlx::query_as(&format!(
-        "SELECT {} FROM shipments WHERE tracking_number = $1 ORDER BY id DESC LIMIT 1",
-        store::SHIPMENT_COLUMNS
+    let shipment: Option<Shipment> = sqlx::query_as(concat!(
+        "SELECT ",
+        crate::fulfilment::store::shipment_columns!(),
+        " FROM shipments WHERE tracking_number = $1 ORDER BY id DESC LIMIT 1"
     ))
     .bind(&number)
     .fetch_optional(&mut *conn)

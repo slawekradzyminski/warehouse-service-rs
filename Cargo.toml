@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 # arbitrary_precision keeps decimals exact on the way in and out ("1.50" stays 1.50).
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

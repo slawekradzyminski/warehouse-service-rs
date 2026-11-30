@@ -210,9 +210,14 @@ pub struct ReturnDto {
     pub refunded_at: Option<NaiveDateTime>,
 }
 
-const RETURN_COLUMNS: &str = "id, order_id, order_total_amount, order_subtotal_amount, username, status, reason, \
+/// The column list as a literal, so queries can be built with `concat!` as `&'static str`.
+macro_rules! return_columns {
+    () => {
+        "id, order_id, order_total_amount, order_subtotal_amount, username, status, reason, \
     customer_comment, resolution_note, refund_amount, version, created_at, updated_at, approved_at, rejected_at, \
-    received_at, refunded_at";
+    received_at, refunded_at"
+    };
+}
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ReturnRow {
@@ -426,11 +431,9 @@ pub async fn create(
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
-        let row: ReturnRow = sqlx::query_as(&format!(
-            "INSERT INTO return_requests (order_id, order_total_amount, order_subtotal_amount, username, status, reason, \
+        let row: ReturnRow = sqlx::query_as(concat!("INSERT INTO return_requests (order_id, order_total_amount, order_subtotal_amount, username, status, reason, \
              customer_comment, version, created_at, updated_at) VALUES ($1, $2, $3, $4, 'REQUESTED', $5, $6, 0, $7, $7) \
-             RETURNING {RETURN_COLUMNS}"
-        ))
+             RETURNING ", return_columns!()))
         .bind(order_id)
         .bind(order.total_amount)
         .bind(order.subtotal_amount)
@@ -472,28 +475,27 @@ pub async fn create(
     finish(tx, result).await
 }
 
+/// One page of returns. `select` filters on `$1` and pages with `$2` (limit) and `$3`
+/// (offset); `counting` filters on `$1`.
 async fn page(
     state: &AppState,
-    filter: &str,
-    bind: Option<String>,
-    order: &str,
+    select: &'static str,
+    counting: &'static str,
+    filter: Option<String>,
     page: i64,
     size: i64,
 ) -> ApiResult<PageDto<ReturnDto>> {
     let mut conn = state.pool.acquire().await?;
-    let select = format!(
-        "SELECT {RETURN_COLUMNS} FROM return_requests {filter} ORDER BY {order} LIMIT {size} OFFSET {}",
-        page * size
-    );
-    let counting = format!("SELECT count(*) FROM return_requests {filter}");
-    let mut query = sqlx::query_as::<_, ReturnRow>(&select);
-    let mut count = sqlx::query_scalar::<_, i64>(&counting);
-    if let Some(value) = &bind {
-        query = query.bind(value.clone());
-        count = count.bind(value.clone());
-    }
-    let rows = query.fetch_all(&mut *conn).await?;
-    let total = count.fetch_one(&mut *conn).await?;
+    let rows = sqlx::query_as::<_, ReturnRow>(select)
+        .bind(&filter)
+        .bind(size)
+        .bind(page * size)
+        .fetch_all(&mut *conn)
+        .await?;
+    let total = sqlx::query_scalar::<_, i64>(counting)
+        .bind(&filter)
+        .fetch_one(&mut *conn)
+        .await?;
     let returns = with_items(&mut conn, rows).await?;
     Ok(PageDto::new(
         returns.iter().map(dto).collect(),
@@ -515,9 +517,14 @@ pub async fn mine(
 ) -> ApiResult<PageDto<ReturnDto>> {
     page(
         state,
-        "WHERE username = $1",
+        concat!(
+            "SELECT ",
+            return_columns!(),
+            " FROM return_requests WHERE username = $1 \
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3"
+        ),
+        "SELECT count(*) FROM return_requests WHERE username = $1",
         Some(username.to_owned()),
-        "created_at DESC, id DESC",
         page_number,
         size,
     )
@@ -534,20 +541,20 @@ pub async fn list(
     page_number: i64,
     size: i64,
 ) -> ApiResult<PageDto<ReturnDto>> {
-    match status {
-        Some(status) => {
-            page(
-                state,
-                "WHERE status = $1",
-                Some(status.to_string()),
-                "created_at, id",
-                page_number,
-                size,
-            )
-            .await
-        }
-        None => page(state, "", None, "created_at, id", page_number, size).await,
-    }
+    page(
+        state,
+        concat!(
+            "SELECT ",
+            return_columns!(),
+            " FROM return_requests WHERE ($1::text IS NULL OR status = $1) \
+             ORDER BY created_at, id LIMIT $2 OFFSET $3"
+        ),
+        "SELECT count(*) FROM return_requests WHERE ($1::text IS NULL OR status = $1)",
+        status.map(|status| status.to_string()),
+        page_number,
+        size,
+    )
+    .await
 }
 
 async fn load(
@@ -556,17 +563,20 @@ async fn load(
     lock: bool,
     username: Option<&str>,
 ) -> ApiResult<Option<Return>> {
-    let mut sql = format!("SELECT {RETURN_COLUMNS} FROM return_requests WHERE id = $1");
-    if username.is_some() {
-        sql.push_str(" AND username = $2");
-    }
-    if lock {
-        sql.push_str(" FOR UPDATE");
-    }
-    let mut query = sqlx::query_as::<_, ReturnRow>(&sql).bind(id);
-    if let Some(username) = username {
-        query = query.bind(username.to_owned());
-    }
+    let sql = if lock {
+        concat!(
+            "SELECT ",
+            return_columns!(),
+            " FROM return_requests WHERE id = $1 AND ($2::text IS NULL OR username = $2) FOR UPDATE"
+        )
+    } else {
+        concat!(
+            "SELECT ",
+            return_columns!(),
+            " FROM return_requests WHERE id = $1 AND ($2::text IS NULL OR username = $2)"
+        )
+    };
+    let query = sqlx::query_as::<_, ReturnRow>(sql).bind(id).bind(username);
     let Some(row) = query.fetch_optional(&mut *conn).await? else {
         return Ok(None);
     };

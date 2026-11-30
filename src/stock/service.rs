@@ -16,7 +16,7 @@ use crate::dto::{PageDto, finish};
 use crate::error::{ApiError, ApiResult, TxError, TxResult};
 use crate::extract::rules::{self, Errors};
 use crate::json::ldt;
-use crate::stock::ledger::{self, Change, MAXIMUM_EXCEEDED, MOVEMENT_COLUMNS, Movement, StockItem};
+use crate::stock::ledger::{self, Change, MAXIMUM_EXCEEDED, Movement, StockItem};
 
 const ORDER_DEDUCTION: &str = "Order deduction";
 const RESERVATION_RELEASED: &str = "Reservation released";
@@ -762,8 +762,10 @@ pub async fn adjust(
     let result: TxResult<StockAdjustmentDto> = async {
         let mut locked = ledger::lock_in_order(&mut tx, [product_id]).await?;
         let item = locked.get_mut(&product_id).ok_or_else(product_not_found)?;
-        let prior: Option<Movement> = sqlx::query_as(&format!(
-            "SELECT {MOVEMENT_COLUMNS} FROM stock_movements WHERE product_id = $1 AND request_id = $2"
+        let prior: Option<Movement> = sqlx::query_as(concat!(
+            "SELECT ",
+            crate::stock::ledger::movement_columns!(),
+            " FROM stock_movements WHERE product_id = $1 AND request_id = $2"
         ))
         .bind(product_id)
         .bind(request_id)
@@ -771,7 +773,9 @@ pub async fn adjust(
         .await?;
         if let Some(prior) = prior {
             if prior.delta != delta || prior.reason != reason {
-                return Err(ApiError::conflict("requestId already used with different payload").into());
+                return Err(
+                    ApiError::conflict("requestId already used with different payload").into(),
+                );
             }
             return Ok(adjustment_dto(prior));
         }
@@ -909,8 +913,10 @@ pub async fn movements(
     state.readiness.require()?;
     let (page, size) = crate::extract::clamp_page(page, size);
     let mut conn = state.pool.acquire().await?;
-    let rows: Vec<Movement> = sqlx::query_as(&format!(
-        "SELECT {MOVEMENT_COLUMNS} FROM stock_movements WHERE product_id = $1 \
+    let rows: Vec<Movement> = sqlx::query_as(concat!(
+        "SELECT ",
+        crate::stock::ledger::movement_columns!(),
+        " FROM stock_movements WHERE product_id = $1 \
          ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3"
     ))
     .bind(product_id)

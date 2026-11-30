@@ -23,7 +23,7 @@ use crate::error::{ApiError, ApiResult, TxError, TxResult};
 use crate::fulfilment::aggregate;
 use crate::fulfilment::allocator::{self, Line};
 use crate::fulfilment::deferred::{self, PendingCall};
-use crate::fulfilment::store::{self, OrderLock, SHIPMENT_COLUMNS, Shipment, ShipmentDto};
+use crate::fulfilment::store::{self, OrderLock, Shipment, ShipmentDto};
 use crate::notifications;
 
 /// `lastActor` of a parcel that follows a cancellation made on the backend.
@@ -380,25 +380,23 @@ pub async fn list(
 ) -> ApiResult<PageDto<ShipmentDto>> {
     let (parcels, total) = {
         let mut conn = state.pool.acquire().await?;
-        // The status is bound as a parameter; only the placeholder is formatted in.
-        let filter = |placeholder: &str| {
-            status.map_or(String::new(), |_| format!("WHERE status = {placeholder}"))
-        };
-        let select = format!(
-            "SELECT {SHIPMENT_COLUMNS} FROM shipments {} ORDER BY created_at, id LIMIT $1 OFFSET $2",
-            filter("$3")
-        );
-        let counting = format!("SELECT count(*) FROM shipments {}", filter("$1"));
-        let mut page_query = sqlx::query_as::<_, Shipment>(&select)
-            .bind(size)
-            .bind(page * size);
-        let mut count_query = sqlx::query_scalar::<_, i64>(&counting);
-        if let Some(status) = status {
-            page_query = page_query.bind(status);
-            count_query = count_query.bind(status);
-        }
-        let parcels = page_query.fetch_all(&mut *conn).await?;
-        let total = count_query.fetch_one(&mut *conn).await?;
+        let parcels = sqlx::query_as::<_, Shipment>(concat!(
+            "SELECT ",
+            crate::fulfilment::store::shipment_columns!(),
+            " FROM shipments WHERE ($3::text IS NULL OR status = $3) \
+             ORDER BY created_at, id LIMIT $1 OFFSET $2"
+        ))
+        .bind(size)
+        .bind(page * size)
+        .bind(status)
+        .fetch_all(&mut *conn)
+        .await?;
+        let total = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shipments WHERE ($1::text IS NULL OR status = $1)",
+        )
+        .bind(status)
+        .fetch_one(&mut *conn)
+        .await?;
         (parcels, total)
     };
     fill_legacy_lines(state, &parcels).await?;
@@ -864,8 +862,10 @@ async fn fill_locked(conn: &mut PgConnection, order: &Order) -> ApiResult<()> {
 /// # Errors
 /// Database failures.
 pub async fn fill_pending_batch(state: &AppState) -> ApiResult<usize> {
-    let pending: Vec<Shipment> = sqlx::query_as(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE lines_pending ORDER BY id LIMIT 100"
+    let pending: Vec<Shipment> = sqlx::query_as(concat!(
+        "SELECT ",
+        crate::fulfilment::store::shipment_columns!(),
+        " FROM shipments WHERE lines_pending ORDER BY id LIMIT 100"
     ))
     .fetch_all(&state.pool)
     .await?;

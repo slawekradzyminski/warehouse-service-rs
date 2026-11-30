@@ -21,8 +21,14 @@ pub const MAXIMUM_EXCEEDED: &str = "Inventory quantity exceeds supported maximum
 pub const NOT_INITIALISED: &str = "Stock ledger not initialised";
 const INITIAL_STOCK_REASON: &str = "Initial stock";
 
-pub const MOVEMENT_COLUMNS: &str = "id, product_id, order_id, reservation_id, type, delta, quantity_after, \
-    actor, reason, request_id, ledger_version, created_at";
+/// The column list as a literal, so queries can be built with `concat!` as `&'static str`.
+macro_rules! movement_columns {
+    () => {
+        "id, product_id, order_id, reservation_id, type, delta, quantity_after, \
+    actor, reason, request_id, ledger_version, created_at"
+    };
+}
+pub(crate) use movement_columns;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct StockItem {
@@ -184,11 +190,9 @@ pub async fn record(
     .bind(now)
     .execute(&mut *conn)
     .await?;
-    let movement: Movement = sqlx::query_as(&format!(
-        "INSERT INTO stock_movements (product_id, order_id, reservation_id, type, delta, quantity_after, actor, \
+    let movement: Movement = sqlx::query_as(concat!("INSERT INTO stock_movements (product_id, order_id, reservation_id, type, delta, quantity_after, actor, \
          reason, request_id, ledger_version, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-         RETURNING {MOVEMENT_COLUMNS}"
-    ))
+         RETURNING ", movement_columns!()))
     .bind(item.product_id)
     .bind(change.order_id)
     .bind(change.reservation_id)

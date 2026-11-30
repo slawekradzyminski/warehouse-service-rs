@@ -13,9 +13,15 @@ use crate::error::ApiResult;
 use crate::fulfilment::allocator::{self, ANY_CATEGORY, Line, Location};
 use crate::json::{ldt, ldt_opt};
 
-pub const SHIPMENT_COLUMNS: &str = "id, order_id, username, location_code, lines_pending, total_units, status, \
+/// The column list as a literal, so queries can be built with `concat!` as `&'static str`.
+macro_rules! shipment_columns {
+    () => {
+        "id, order_id, username, location_code, lines_pending, total_units, status, \
     carrier, tracking_number, simulated, weight_kg, created_by, last_actor, version, created_at, updated_at, \
-    picked_at, packed_at, shipped_at, delivered_at, cancelled_at";
+    picked_at, packed_at, shipped_at, delivered_at, cancelled_at"
+    };
+}
+pub(crate) use shipment_columns;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Shipment {
@@ -59,8 +65,10 @@ pub struct OrderLock {
 }
 
 pub async fn find(conn: &mut PgConnection, id: i64) -> ApiResult<Option<Shipment>> {
-    Ok(sqlx::query_as::<_, Shipment>(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE id = $1"
+    Ok(sqlx::query_as::<_, Shipment>(concat!(
+        "SELECT ",
+        shipment_columns!(),
+        " FROM shipments WHERE id = $1"
     ))
     .bind(id)
     .fetch_optional(conn)
@@ -68,8 +76,10 @@ pub async fn find(conn: &mut PgConnection, id: i64) -> ApiResult<Option<Shipment
 }
 
 pub async fn find_for_update(conn: &mut PgConnection, id: i64) -> ApiResult<Option<Shipment>> {
-    Ok(sqlx::query_as::<_, Shipment>(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE id = $1 FOR UPDATE"
+    Ok(sqlx::query_as::<_, Shipment>(concat!(
+        "SELECT ",
+        shipment_columns!(),
+        " FROM shipments WHERE id = $1 FOR UPDATE"
     ))
     .bind(id)
     .fetch_optional(conn)
@@ -87,8 +97,10 @@ pub async fn order_id_of(conn: &mut PgConnection, id: i64) -> ApiResult<Option<i
 
 /// The order's parcels, oldest first (the parcel index order).
 pub async fn by_order(conn: &mut PgConnection, order_id: i64) -> ApiResult<Vec<Shipment>> {
-    Ok(sqlx::query_as::<_, Shipment>(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE order_id = $1 ORDER BY id"
+    Ok(sqlx::query_as::<_, Shipment>(concat!(
+        "SELECT ",
+        shipment_columns!(),
+        " FROM shipments WHERE order_id = $1 ORDER BY id"
     ))
     .bind(order_id)
     .fetch_all(conn)
@@ -96,8 +108,10 @@ pub async fn by_order(conn: &mut PgConnection, order_id: i64) -> ApiResult<Vec<S
 }
 
 pub async fn by_orders(conn: &mut PgConnection, order_ids: &[i64]) -> ApiResult<Vec<Shipment>> {
-    Ok(sqlx::query_as::<_, Shipment>(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE order_id = ANY($1) ORDER BY id"
+    Ok(sqlx::query_as::<_, Shipment>(concat!(
+        "SELECT ",
+        shipment_columns!(),
+        " FROM shipments WHERE order_id = ANY($1) ORDER BY id"
     ))
     .bind(order_ids)
     .fetch_all(conn)
@@ -124,11 +138,9 @@ pub async fn insert(
     actor: &str,
     now: NaiveDateTime,
 ) -> ApiResult<Shipment> {
-    Ok(sqlx::query_as::<_, Shipment>(&format!(
-        "INSERT INTO shipments (order_id, username, location_code, lines_pending, total_units, status, \
+    Ok(sqlx::query_as::<_, Shipment>(concat!("INSERT INTO shipments (order_id, username, location_code, lines_pending, total_units, status, \
          simulated, created_by, last_actor, version, created_at, updated_at) \
-         VALUES ($1, $2, $3, false, $4, 'AWAITING_PICK', false, $5, $5, 0, $6, $6) RETURNING {SHIPMENT_COLUMNS}"
-    ))
+         VALUES ($1, $2, $3, false, $4, 'AWAITING_PICK', false, $5, $5, 0, $6, $6) RETURNING ", shipment_columns!()))
     .bind(order_id)
     .bind(username)
     .bind(location_code)

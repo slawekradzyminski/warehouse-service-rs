@@ -339,8 +339,13 @@ struct SupplierRow {
     created_at: NaiveDateTime,
 }
 
-const PO_COLUMNS: &str = "p.id, p.supplier_id, s.name AS supplier_name, s.lead_time_days, p.status, p.note, \
-    p.created_by, p.version, p.created_at, p.updated_at, p.submitted_at, p.expected_at, p.received_at, p.cancelled_at";
+/// The column list as a literal, so queries can be built with `concat!` as `&'static str`.
+macro_rules! po_columns {
+    () => {
+        "p.id, p.supplier_id, s.name AS supplier_name, s.lead_time_days, p.status, p.note, \
+    p.created_by, p.version, p.created_at, p.updated_at, p.submitted_at, p.expected_at, p.received_at, p.cancelled_at"
+    };
+}
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct PoRow {
@@ -553,8 +558,10 @@ async fn load(conn: &mut PgConnection, id: i64, lock: bool) -> ApiResult<Option<
             return Ok(None);
         }
     }
-    let row: Option<PoRow> = sqlx::query_as(&format!(
-        "SELECT {PO_COLUMNS} FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = $1"
+    let row: Option<PoRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        po_columns!(),
+        " FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = $1"
     ))
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -575,26 +582,23 @@ pub async fn list(
     size: i64,
 ) -> ApiResult<PageDto<PurchaseOrderDto>> {
     let mut conn = state.pool.acquire().await?;
-    // The status is bound as a parameter; only the placeholder is formatted in.
-    let filter = |placeholder: &str| {
-        status.map_or(String::new(), |_| format!("WHERE p.status = {placeholder}"))
-    };
-    let select = format!(
-        "SELECT {PO_COLUMNS} FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id {} \
-         ORDER BY p.id DESC LIMIT $1 OFFSET $2",
-        filter("$3")
-    );
-    let counting = format!("SELECT count(*) FROM purchase_orders p {}", filter("$1"));
-    let mut rows_query = sqlx::query_as::<_, PoRow>(&select)
-        .bind(size)
-        .bind(page * size);
-    let mut count_query = sqlx::query_scalar::<_, i64>(&counting);
-    if let Some(status) = status {
-        rows_query = rows_query.bind(status);
-        count_query = count_query.bind(status);
-    }
-    let rows = rows_query.fetch_all(&mut *conn).await?;
-    let total = count_query.fetch_one(&mut *conn).await?;
+    let rows = sqlx::query_as::<_, PoRow>(concat!(
+        "SELECT ",
+        po_columns!(),
+        " FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id \
+         WHERE ($3::text IS NULL OR p.status = $3) ORDER BY p.id DESC LIMIT $1 OFFSET $2"
+    ))
+    .bind(size)
+    .bind(page * size)
+    .bind(status)
+    .fetch_all(&mut *conn)
+    .await?;
+    let total = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM purchase_orders p WHERE ($1::text IS NULL OR p.status = $1)",
+    )
+    .bind(status)
+    .fetch_one(&mut *conn)
+    .await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     let mut lines = lines_of(&mut conn, &ids).await?;
     let content = rows

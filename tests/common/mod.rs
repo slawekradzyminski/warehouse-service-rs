@@ -324,7 +324,8 @@ impl TestApp {
             }
         }
         let admin = admin.expect("test Postgres");
-        sqlx::query(&format!("CREATE DATABASE {database}"))
+        // A generated test database name, not input.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .execute(&admin)
             .await
             .unwrap();
@@ -460,7 +461,8 @@ impl TestApp {
     }
 
     pub async fn sql_i64(&self, sql: &str) -> i64 {
-        sqlx::query_scalar(sql)
+        // Test-only: the tests' own literal SQL.
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
             .fetch_one(&self.state.pool)
             .await
             .unwrap()

@@ -4,7 +4,6 @@
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use sqlx::PgConnection;
 
 use crate::backend::{Address, Order, OrderItem, Page};
 use crate::domain::OrderStatus;
@@ -123,11 +122,6 @@ pub fn order_page(source: &Page<Order>) -> PageDto<OrderDto> {
         total_elements: source.total_elements,
         total_pages: i64::from(source.total_pages),
     }
-}
-
-/// Counts rows for a page query.
-pub async fn count(conn: &mut PgConnection, sql: &str) -> ApiResult<i64> {
-    Ok(sqlx::query_scalar(sql).fetch_one(conn).await?)
 }
 
 /// Commits or rolls back `tx` for the outcome of the work done in it.

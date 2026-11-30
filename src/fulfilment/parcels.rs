@@ -19,7 +19,7 @@ use crate::fulfilment::aggregate;
 use crate::fulfilment::allocator::{self, Line, Location};
 use crate::fulfilment::deferred;
 use crate::fulfilment::service::{self, lock_order_of, require, shipment_not_found};
-use crate::fulfilment::store::{self, SHIPMENT_COLUMNS, Shipment, ShipmentDto, ShipmentLine};
+use crate::fulfilment::store::{self, Shipment, ShipmentDto, ShipmentLine};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,8 +415,10 @@ pub async fn reconciliation(state: &AppState) -> ApiResult<Vec<ReconciliationDto
     }
     let mut conn = state.pool.acquire().await?;
     let mut parcels: HashMap<i64, Vec<Shipment>> = HashMap::new();
-    for parcel in sqlx::query_as::<_, Shipment>(&format!(
-        "SELECT {SHIPMENT_COLUMNS} FROM shipments WHERE order_id = ANY($1) ORDER BY id"
+    for parcel in sqlx::query_as::<_, Shipment>(concat!(
+        "SELECT ",
+        crate::fulfilment::store::shipment_columns!(),
+        " FROM shipments WHERE order_id = ANY($1) ORDER BY id"
     ))
     .bind(&order_ids)
     .fetch_all(&mut *conn)

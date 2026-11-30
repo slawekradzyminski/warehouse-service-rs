@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Connection, PgConnection, PgPool, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
 
 use crate::config::{DatabaseConfig, SCHEMA};
 use crate::json::java_hash_code;
@@ -107,6 +107,9 @@ pub fn pool(config: &DatabaseConfig) -> PgPool {
 
 const HISTORY: &str = "flyway_schema_history";
 
+// The migrator's statements format in only `SCHEMA` and `HISTORY`, two compile-time constants;
+// every value is bound. That is why they are wrapped in `AssertSqlSafe`.
+
 /// Why the schema could not be migrated (start-up stops).
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -176,11 +179,11 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationEr
     if !history_exists {
         let mut tx = connection.begin().await?;
         if !schema_exists {
-            sqlx::raw_sql(&format!("CREATE SCHEMA \"{SCHEMA}\""))
+            sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA \"{SCHEMA}\"")))
                 .execute(&mut *tx)
                 .await?;
         }
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(AssertSqlSafe(format!(
             "CREATE TABLE \"{SCHEMA}\".\"{HISTORY}\" (\n\
              \x20   \"installed_rank\" INT NOT NULL,\n\
              \x20   \"version\" VARCHAR(50),\n\
@@ -195,16 +198,16 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationEr
              );\n\
              ALTER TABLE \"{SCHEMA}\".\"{HISTORY}\" ADD CONSTRAINT \"{HISTORY}_pk\" PRIMARY KEY (\"installed_rank\");\n\
              CREATE INDEX \"{HISTORY}_s_idx\" ON \"{SCHEMA}\".\"{HISTORY}\" (\"success\");"
-        ))
+        )))
         .execute(&mut *tx)
         .await
         ?;
         if !schema_exists {
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO \"{SCHEMA}\".\"{HISTORY}\" (installed_rank, version, description, type, script, \
                  checksum, installed_by, execution_time, success) VALUES (0, NULL, '<< Flyway Schema Creation >>', \
                  'SCHEMA', $1, NULL, $2, 0, true)"
-            ))
+            )))
             .bind(format!("\"{SCHEMA}\""))
             .bind(&user)
             .execute(&mut *tx)
@@ -215,9 +218,9 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationEr
         tracing::info!("Created schema history table \"{SCHEMA}\".\"{HISTORY}\"");
     }
 
-    let applied = sqlx::query(&format!(
+    let applied = sqlx::query(AssertSqlSafe(format!(
         "SELECT installed_rank, version, checksum, success FROM \"{SCHEMA}\".\"{HISTORY}\" ORDER BY installed_rank"
-    ))
+    )))
     .fetch_all(&mut *connection)
     .await
     ?;
@@ -258,10 +261,10 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationEr
                 source,
             })?;
         let millis = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO \"{SCHEMA}\".\"{HISTORY}\" (installed_rank, version, description, type, script, \
              checksum, installed_by, execution_time, success) VALUES ($1, $2, $3, 'SQL', $4, $5, $6, $7, true)"
-        ))
+        )))
         .bind(next_rank)
         .bind(migration.version)
         .bind(migration.description())
