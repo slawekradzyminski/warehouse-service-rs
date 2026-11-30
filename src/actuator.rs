@@ -151,3 +151,60 @@ async fn links(
     }
     actuator(StatusCode::OK, &json!({ "_links": links }))
 }
+
+/// The readiness probe the stack's Compose healthcheck makes, for `warehouse-service-rs
+/// healthcheck`: one `GET /actuator/health/readiness` on `127.0.0.1:port` with a 3 s timeout;
+/// `true` on a 200.
+pub fn probe_readiness(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let probe = || -> std::io::Result<bool> {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        stream.write_all(b"GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head)?;
+        Ok(head.starts_with(b"HTTP/1.") && &head[9..12] == b"200")
+    };
+    probe().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers one connection with `reply` and returns the request line it read.
+    fn answer_once(reply: &'static [u8]) -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            reader.get_mut().write_all(reply).unwrap();
+            request_line
+        });
+        (port, server)
+    }
+
+    #[test]
+    fn the_healthcheck_probe_passes_only_on_a_200_from_readiness() {
+        let (port, server) = answer_once(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        assert!(probe_readiness(port));
+        assert_eq!(
+            server.join().unwrap(),
+            "GET /actuator/health/readiness HTTP/1.0\r\n"
+        );
+        let (port, server) =
+            answer_once(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        assert!(!probe_readiness(port));
+        server.join().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(!probe_readiness(port));
+    }
+}

@@ -344,6 +344,10 @@ Durations accept ISO-8601 (`PT5S`) and Spring's simple form (`10s`, `500ms`,
   the Debian build stage. The existing healthchecks then work unchanged; no
   compose file needs to change. The binary ignores arguments that start with
   `-X` or `-D` (JVM options).
+- `/warehouse-service-rs healthcheck` makes one `GET /actuator/health/readiness` on
+  `127.0.0.1:$SERVER_PORT` (default 4003) with a 3 s timeout and exits 0 on a 200, 1 otherwise.
+  The image's `HEALTHCHECK` runs it; `bash` stays in the image until the stack's Compose
+  healthchecks switch to the subcommand.
 - Port 4003, non-root user (65532).
 
 ## 11. Deliberate differences

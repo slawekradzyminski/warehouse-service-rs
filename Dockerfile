@@ -35,4 +35,8 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /runtime/ /
 COPY --from=build /app/target/release/warehouse-service-rs /warehouse-service-rs
 EXPOSE 4003
+# The image's own healthcheck needs no shell: the binary probes /actuator/health/readiness.
+# Compose's bash probe above keeps working until the stack switches to it.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
+    CMD ["/warehouse-service-rs", "healthcheck"]
 ENTRYPOINT ["/warehouse-service-rs"]

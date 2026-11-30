@@ -1,5 +1,7 @@
 //! `warehouse-service-rs`: migrates the schema, seeds the demo data when asked, starts the
-//! background jobs and serves the API on port 4003.
+//! background jobs and serves the API on port 4003. `warehouse-service-rs healthcheck` instead
+//! probes the running service's readiness on `127.0.0.1:$SERVER_PORT` and exits 0 when it
+//! answers 200 (the image's `HEALTHCHECK`).
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -7,14 +9,36 @@ use std::sync::Arc;
 use warehouse_service_rs::clock::Clock;
 use warehouse_service_rs::config::Config;
 use warehouse_service_rs::{
-    AppState, db, logging, purchasing, routes, start_background, telemetry,
+    AppState, actuator, db, logging, purchasing, routes, start_background, telemetry,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        return healthcheck();
+    }
     // The stack's Compose files pass JVM options (`command: ["-Xmx64m"]`); they mean nothing
-    // here, so every argument is ignored.
-    let _ignored: Vec<String> = std::env::args().skip(1).collect();
+    // here, so every other argument is ignored.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Tokio runtime")
+        .block_on(serve())
+}
+
+/// `GET /actuator/health/readiness` on the local port (`SERVER_PORT`, default 4003).
+fn healthcheck() -> ExitCode {
+    let port = std::env::var("SERVER_PORT")
+        .ok()
+        .and_then(|port| port.trim().parse().ok())
+        .unwrap_or(4003);
+    if actuator::probe_readiness(port) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn serve() -> ExitCode {
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(error) => {
