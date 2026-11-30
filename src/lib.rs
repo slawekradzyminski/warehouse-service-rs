@@ -23,6 +23,7 @@ pub mod purchasing;
 pub mod returns;
 pub mod routes;
 pub mod stock;
+pub mod supervisor;
 pub mod telemetry;
 pub mod tracking;
 
@@ -115,9 +116,15 @@ impl AppState {
 }
 
 /// Runs `job` every `interval` after an initial delay of one interval (a fixed delay between
-/// the end of one run and the start of the next, like `@Scheduled(fixedDelay)`).
-fn every<F, Fut>(state: &AppState, interval: Duration, span: Option<&'static str>, job: F)
-where
+/// the end of one run and the start of the next, like `@Scheduled(fixedDelay)`). A run that
+/// panics is logged and the schedule goes on, as a failed `@Scheduled` run does.
+fn every<F, Fut>(
+    state: &AppState,
+    name: &'static str,
+    interval: Duration,
+    span: Option<&'static str>,
+    job: F,
+) where
     F: Fn(AppState) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -126,8 +133,9 @@ where
         loop {
             tokio::time::sleep(interval).await;
             let scope = correlation::for_job(span);
-            correlation::run(scope.clone(), job(state.clone())).await;
-            correlation::end_span(&scope, None);
+            let ok =
+                supervisor::catch(name, correlation::run(scope.clone(), job(state.clone()))).await;
+            correlation::end_span(&scope, (!ok).then_some("panicked"));
         }
     });
 }
@@ -136,18 +144,31 @@ where
 /// stock ledger import and (with the broker transport) the broker consumers.
 pub fn start_background(state: &AppState) {
     let config = &state.config;
-    tokio::spawn(notifications::dispatch_loop(state.clone()));
-    tokio::spawn(stock::jobs::level_loop(state.clone()));
+    let dispatch = state.clone();
+    supervisor::supervise("notification dispatch", move || {
+        notifications::dispatch_loop(dispatch.clone())
+    });
+    let levels = state.clone();
+    supervisor::supervise("stock level push", move || {
+        stock::jobs::level_loop(levels.clone())
+    });
     if config.events_enabled && config.transport == Transport::Feed {
-        every(state, config.poll_interval, None, |state| async move {
-            if let Err(error) = events::poll(&state).await {
-                tracing::warn!("Event feed poll failed: {}", error.message());
-            }
-        });
+        every(
+            state,
+            "event feed poll",
+            config.poll_interval,
+            None,
+            |state| async move {
+                if let Err(error) = events::poll(&state).await {
+                    tracing::warn!("Event feed poll failed: {}", error.message());
+                }
+            },
+        );
     }
     if config.reconcile_enabled {
         every(
             state,
+            "shipment reconciler",
             config.reconcile_interval,
             Some("shipment-reconciler.scheduled-reconcile"),
             |state| async move { fulfilment::service::reconcile(&state).await },
@@ -156,6 +177,7 @@ pub fn start_background(state: &AppState) {
     if config.notifications_retry_enabled {
         every(
             state,
+            "notification retry",
             config.notifications_retry_interval,
             None,
             |state| async move {
@@ -168,6 +190,7 @@ pub fn start_background(state: &AppState) {
     if config.carrier_enabled {
         every(
             state,
+            "carrier simulator",
             config.carrier_step_interval,
             Some("carrier-simulator.scheduled-step"),
             |state| async move {
@@ -180,6 +203,7 @@ pub fn start_background(state: &AppState) {
     if config.stock_push_retry_enabled {
         every(
             state,
+            "stock level push retry",
             config.stock_push_retry_interval,
             None,
             |state| async move {
@@ -188,14 +212,20 @@ pub fn start_background(state: &AppState) {
         );
     }
     if config.reaper_enabled {
-        every(state, config.reaper_interval, None, |state| async move {
-            if let Err(error) = stock::jobs::reap(&state).await {
-                tracing::warn!(
-                    "Reservation reaper run failed; the next run retries: {}",
-                    error.message()
-                );
-            }
-        });
+        every(
+            state,
+            "reservation reaper",
+            config.reaper_interval,
+            None,
+            |state| async move {
+                if let Err(error) = stock::jobs::reap(&state).await {
+                    tracing::warn!(
+                        "Reservation reaper run failed; the next run retries: {}",
+                        error.message()
+                    );
+                }
+            },
+        );
     }
     stock::jobs::start_import(state);
     if config.events_enabled && config.transport == Transport::Broker {

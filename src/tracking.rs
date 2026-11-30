@@ -66,17 +66,14 @@ pub fn fails_first_attempt(tracking_number: &str) -> bool {
     java_hash_code(tracking_number).wrapping_abs() % 5 == 0
 }
 
-/// The status of the next scan after `history` (oldest first).
-///
-/// # Panics
-/// For a delivered parcel, which has no next scan.
+/// The status of the next scan after `history` (oldest first); `None` once delivered.
 #[must_use]
-pub fn next(history: &[TrackingStatus], fails_first: bool) -> TrackingStatus {
+pub fn next(history: &[TrackingStatus], fails_first: bool) -> Option<TrackingStatus> {
     let Some(last) = history.last() else {
-        return TrackingStatus::LabelCreated;
+        return Some(TrackingStatus::LabelCreated);
     };
     let count = |status: TrackingStatus| history.iter().filter(|s| **s == status).count();
-    match last {
+    Some(match last {
         TrackingStatus::LabelCreated => TrackingStatus::InTransit,
         TrackingStatus::InTransit => {
             if count(TrackingStatus::InTransit) < TRANSIT_SCANS {
@@ -93,8 +90,8 @@ pub fn next(history: &[TrackingStatus], fails_first: bool) -> TrackingStatus {
             }
         }
         TrackingStatus::DeliveryFailed => TrackingStatus::OutForDelivery,
-        TrackingStatus::Delivered => panic!("A delivered parcel has no next scan"),
-    }
+        TrackingStatus::Delivered => return None,
+    })
 }
 
 /// Scans still needed until DELIVERED; 0 once delivered.
@@ -102,8 +99,8 @@ pub fn next(history: &[TrackingStatus], fails_first: bool) -> TrackingStatus {
 pub fn remaining_steps(history: &[TrackingStatus], fails_first: bool) -> i32 {
     let mut route = history.to_vec();
     let mut steps = 0;
-    while route.last() != Some(&TrackingStatus::Delivered) {
-        route.push(next(&route, fails_first));
+    while let Some(status) = next(&route, fails_first) {
+        route.push(status);
         steps += 1;
     }
     steps
@@ -405,7 +402,15 @@ async fn step(
         .map(|e| e.status)
         .collect();
     let tracking_number = shipment.tracking_number.clone().unwrap_or_default();
-    let next = next(&history, fails_first_attempt(&tracking_number));
+    let Some(next) = next(&history, fails_first_attempt(&tracking_number)) else {
+        // The scans already end with DELIVERED although the parcel is still SHIPPED.
+        tracing::warn!(
+            "Shipment {} has a DELIVERED scan but is {}; not advanced",
+            shipment.id,
+            shipment.status
+        );
+        return Err(ApiError::conflict(NOT_ADVANCEABLE).into());
+    };
     let template = match next {
         TrackingStatus::Delivered => {
             service::deliver_in(state, conn, shipment.id, actor).await?;
@@ -584,8 +589,8 @@ mod tests {
     #[test]
     fn the_route_runs_hub_depot_out_for_delivery_delivered() {
         let mut route = vec![];
-        while route.last() != Some(&Delivered) {
-            route.push(next(&route, false));
+        while let Some(status) = next(&route, false) {
+            route.push(status);
         }
         assert_eq!(
             route,
@@ -599,13 +604,18 @@ mod tests {
         );
         assert_eq!(remaining_steps(&[], false), 5);
         assert_eq!(remaining_steps(&route, false), 0);
+        assert_eq!(
+            next(&route, false),
+            None,
+            "a delivered parcel has no next scan"
+        );
     }
 
     #[test]
     fn a_failing_first_attempt_goes_out_for_delivery_again() {
         let mut route = vec![];
-        while route.last() != Some(&Delivered) {
-            route.push(next(&route, true));
+        while let Some(status) = next(&route, true) {
+            route.push(status);
         }
         assert_eq!(
             route,

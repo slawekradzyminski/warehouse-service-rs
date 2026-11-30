@@ -155,24 +155,29 @@ pub fn start_import(state: &AppState) {
         return;
     }
     let state = state.clone();
-    tokio::spawn(async move {
-        let mut delay = Duration::from_secs(1);
-        while !state.readiness.is_ready() {
-            let scope = correlation::for_job(None);
-            match correlation::run(scope, import_ledger(&state)).await {
-                Ok(_) => break,
-                Err(error) => {
-                    tracing::warn!(
-                        "Stock ledger import failed ({}); retrying in {}s",
-                        error.message(),
-                        delay.as_secs()
-                    );
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(30));
-                }
+    crate::supervisor::supervise("stock ledger import", move || {
+        let state = state.clone();
+        async move { import_until_ready(&state).await }
+    });
+}
+
+async fn import_until_ready(state: &AppState) {
+    let mut delay = Duration::from_secs(1);
+    while !state.readiness.is_ready() {
+        let scope = correlation::for_job(None);
+        match correlation::run(scope, import_ledger(state)).await {
+            Ok(_) => break,
+            Err(error) => {
+                tracing::warn!(
+                    "Stock ledger import failed ({}); retrying in {}s",
+                    error.message(),
+                    delay.as_secs()
+                );
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
             }
         }
-    });
+    }
 }
 
 #[derive(sqlx::FromRow)]

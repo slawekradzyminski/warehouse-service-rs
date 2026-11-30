@@ -228,6 +228,9 @@ namespace): `refund-<returnId>`, `return-<returnId>` and
 | Stock import | once at start-up | backoff 1 s doubling to 30 s |
 
 Every scheduled job waits one interval before its first run (fixed delay).
+A scheduled run that panics is logged and the schedule continues; the continuous tasks
+(notification dispatch, stock level push, ledger import, broker listeners) are supervised and
+restarted after a panic (1 s, doubling up to 1 min).
 
 ## 6. Event transports and the broker
 

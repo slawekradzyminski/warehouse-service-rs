@@ -597,7 +597,10 @@ pub fn start_broker(state: &AppState) {
     tokio::spawn(async move {
         state.readiness.wait().await;
         for index in 0..state.config.broker.concurrency {
-            tokio::spawn(consume_forever(state.clone(), index));
+            let state = state.clone();
+            crate::supervisor::supervise("event broker listener", move || {
+                consume_forever(state.clone(), index)
+            });
         }
     });
 }
