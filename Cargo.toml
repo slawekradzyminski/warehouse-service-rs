@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
-tower-http = { version = "0.6", default-features = false, features = ["catch-panic"] }
+tower-http = { version = "0.7", default-features = false, features = ["catch-panic"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 # arbitrary_precision keeps decimals exact on the way in and out ("1.50" stays 1.50).
