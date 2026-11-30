@@ -139,6 +139,17 @@ mod tests {
             "b17c1d24-068c-32b9-8ce8-36bb72a615e1"
         );
         assert_eq!(name_uuid_from_bytes(b"").get_version_num(), 3);
+        // The request ids of returns and purchase-order receipts, captured before the md-5 0.11
+        // upgrade (and equal to `md5` of the text with the version 3 bits set).
+        assert_eq!(
+            name_uuid_from_bytes(b"return-7").to_string(),
+            "2311033c-09ca-33a9-914c-2cf8471b895c"
+        );
+        assert_eq!(
+            name_uuid_from_bytes(b"purchase-order-12-6f9619ff-8b86-d011-b42d-00cf4fc964ff")
+                .to_string(),
+            "6eb6bfb4-7834-31d0-8665-1ecf6cfab5a4"
+        );
     }
 
     #[test]

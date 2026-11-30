@@ -1073,6 +1073,11 @@ mod tests {
             fingerprint(&quantities),
             hex::encode(Sha256::digest(b"1:5,3:20"))
         );
+        // Stored in purchase_receipts.lines_fingerprint: captured before the sha2 0.11 upgrade.
+        assert_eq!(
+            fingerprint(&quantities),
+            "c142e2b901c16cef53cfd8eb2aac2fcca024381107914d07f383ef82abe04422"
+        );
     }
 
     #[test]

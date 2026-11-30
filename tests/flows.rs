@@ -104,6 +104,30 @@ async fn security_chains_match_the_java_service() {
     );
 }
 
+/// An RS256 token for `admin` (expiring in 2100) signed with `tests/fixtures/test-signing-key.pem`
+/// by `openssl dgst -sha256 -sign`, not by `jsonwebtoken`: verification keeps accepting a token
+/// made outside the crate across `jsonwebtoken` and `rsa` upgrades.
+const OPENSSL_SIGNED_ADMIN: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5IiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiIsImF1dGgiOlt7ImF1dGhvcml0eSI6IlJPTEVfQURNSU4ifV0sImV4cCI6NDEwMjQ0NDgwMH0.a_Nj_G6fvyqoooiq6BVdyk_hI3lDxppYt3r-4VAYZftTGo9dGEYFHcCNWG3oiSoCQ07B5sy0B-0SuNjR5LfnxzOO8XfEbOkUxQ-OgX6x0u3ZgUhy_WLH39jeqi6mY-DxOE2cdH75Ztq4xMMdRYZJZHg2Ha_Ov5L5-HFCk9BNaHW-UHvZrAoYRhR5lPDW1IYZDHacyGRR6x89Cy61qJZ0YbTzrzKRLP8LpvI6hDZN3yplAlreHCsUrJS11ZPRs1NqbEoAida9xuWev5Kn3inyt47V5iVdQ8I1HS5UnUK8bo47OHXRa3XFqSl7FeT3VLH4yVgGwx9Ip_o5Iyxggn8Feg";
+
+#[tokio::test]
+async fn a_token_signed_outside_the_crate_is_verified() {
+    let app = app!();
+    let accepted = app
+        .get("/api/v1/warehouse/locations", OPENSSL_SIGNED_ADMIN)
+        .await;
+    assert_eq!(accepted.status, 200, "{}", accepted.body);
+    // The same token with the last signature character changed.
+    let tampered = format!(
+        "{}A",
+        &OPENSSL_SIGNED_ADMIN[..OPENSSL_SIGNED_ADMIN.len() - 1]
+    );
+    let rejected = app.get("/api/v1/warehouse/locations", &tampered).await;
+    assert_eq!(
+        (rejected.status, rejected.body),
+        (401, json!({"message": "Invalid or expired token"}))
+    );
+}
+
 #[tokio::test]
 async fn an_operator_drives_an_order_from_queue_to_delivery() {
     let app = app!();
