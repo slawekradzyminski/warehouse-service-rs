@@ -3,12 +3,13 @@
 //! An order released to the warehouse becomes one parcel per location its lines were allocated
 //! to. Every write to an order's parcels first locks the order's `order_locks` row, then the
 //! parcel row. Each transition validates locally, mirrors the order's forward-only aggregate to
-//! the backend, then persists, so a failed backend call leaves no local change. Backend reads
-//! that need no lock run outside transactions, so a request holds at most one connection.
+//! the backend, then persists, so a failed backend call leaves no local change. No backend call
+//! is made while a transaction or a pooled connection is held: writes that move the backend run
+//! through [`deferred::run`], which makes the call between two short transactions, and every
+//! write to an order's parcels holds the order's in-process guard for its whole duration.
 
 use std::collections::HashSet;
 
-use axum::http::StatusCode;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgConnection;
@@ -21,6 +22,7 @@ use crate::dto::{self, OrderDto, PageDto, finish};
 use crate::error::{ApiError, ApiResult, TxError, TxResult};
 use crate::fulfilment::aggregate;
 use crate::fulfilment::allocator::{self, Line};
+use crate::fulfilment::deferred::{self, PendingCall};
 use crate::fulfilment::store::{self, OrderLock, SHIPMENT_COLUMNS, Shipment, ShipmentDto};
 use crate::notifications;
 
@@ -153,9 +155,9 @@ async fn create_parcels(
     Ok(parcels)
 }
 
-/// Releases a PAID order: one `AWAITING_PICK` parcel per allocated location, then the backend
-/// moves to `AWAITING_PICK`; a refusal rolls every parcel back. A release whose backend call
-/// failed with 503 but reached the backend keeps its parcels.
+/// Releases a PAID order: the backend moves to `AWAITING_PICK`, then one `AWAITING_PICK` parcel
+/// per allocated location is created; a refusal creates no parcel. A release whose backend call
+/// failed with 503 but reached the backend creates its parcels.
 ///
 /// # Errors
 /// 404/409/503 as described in PORTING.md.
@@ -170,6 +172,7 @@ pub async fn create(state: &AppState, order_id: i64, actor: &str) -> ApiResult<S
         order.fulfilment_state,
         Some(FulfilmentState::None | FulfilmentState::AwaitingPick)
     );
+    let _guard = state.order_guards.lock(order_id).await;
     {
         let mut conn = state.pool.acquire().await?;
         if !releasable || store::exists_for_order(&mut conn, order_id).await? {
@@ -178,9 +181,12 @@ pub async fn create(state: &AppState, order_id: i64, actor: &str) -> ApiResult<S
         allocate(&mut conn, &order).await?;
     }
     store::ensure_lock(&state.pool, order_id).await?;
-    let mut tx = state.pool.begin().await?;
-    let result = release(state, &mut tx, &order, actor).await;
-    finish(tx, result).await
+    let order = &order;
+    deferred::run(state, |mut tx| async move {
+        let result = release(state, &mut tx, order, actor).await;
+        (tx, result)
+    })
+    .await
 }
 
 async fn release(
@@ -194,32 +200,16 @@ async fn release(
         return Err(already_released().into());
     }
     let plan = allocate(conn, order).await?;
+    if lock.mirrored_state != Some(FulfilmentState::AwaitingPick) {
+        return Err(PendingCall::Release { order_id: order.id }.into());
+    }
     let parcels = create_parcels(state, conn, order, &plan, actor).await?;
     store::set_mirrored(conn, &mut lock, FulfilmentState::AwaitingPick).await?;
-    if let Err(error) = state
-        .backend
-        .update_fulfilment(order.id, FulfilmentState::AwaitingPick)
-        .await
-    {
-        let reached = error.is_status(StatusCode::SERVICE_UNAVAILABLE)
-            && state
-                .backend
-                .get_order(order.id)
-                .await
-                .is_ok_and(|o| o.fulfilment_state == Some(FulfilmentState::AwaitingPick));
-        if !reached {
-            return Err(error.into());
-        }
-        tracing::warn!(
-            "Release of order {} reached the backend although the call failed; keeping the parcels",
-            order.id
-        );
-    }
     Ok(store::view_of(conn, &parcels[0]).await?)
 }
 
 /// The parcel follows a cancellation made on the backend.
-async fn follow_cancellation(
+pub(crate) async fn follow_cancellation(
     state: &AppState,
     conn: &mut PgConnection,
     parcel: &mut Shipment,
@@ -307,6 +297,7 @@ pub async fn reconcile_cancellations(state: &AppState) -> ApiResult<usize> {
     let mut cancelled = 0;
     for order in state.backend.get_orders(&order_ids).await? {
         if order.fulfilment_state == Some(FulfilmentState::Cancelled) {
+            let _guard = state.order_guards.lock(order.id).await;
             let mut tx = state.pool.begin().await?;
             let result = follow_cancellation_locked(state, &mut tx, order.id)
                 .await
@@ -334,6 +325,7 @@ pub async fn adopt_released_orders(state: &AppState) -> ApiResult<usize> {
         let Some(updated_at) = order.updated_at else {
             continue;
         };
+        let _guard = state.order_guards.lock(order.id).await;
         {
             let mut conn = state.pool.acquire().await?;
             if updated_at > cutoff || store::exists_for_order(&mut conn, order.id).await? {
@@ -493,10 +485,10 @@ pub async fn pick_list(state: &AppState, id: i64) -> ApiResult<PickListDto> {
     })
 }
 
-/// Mirrors the order's aggregate as it will be once the locked parcel is in `next`, one
-/// backend step at a time; nothing is called when the aggregate does not move forward.
+/// Mirrors the order's aggregate as it will be once the locked parcel is in `next`. When the
+/// backend has to move forward, this asks [`deferred::run`] for the calls (one step each) and
+/// the transition runs again once the backend has the state; otherwise nothing is called.
 async fn mirror(
-    state: &AppState,
     conn: &mut PgConnection,
     order: &mut LockedOrder,
     next: ShipmentStatus,
@@ -514,40 +506,17 @@ async fn mirror(
         .collect();
     let last = order.lock.mirrored_state;
     let target = aggregate::target(last, aggregate::aggregate(&statuses));
-    let order_id = order.parcel().order_id;
-    for step in aggregate::steps(last, target) {
-        if let Err(error) = state.backend.update_fulfilment(order_id, step).await {
-            reconcile_on_conflict(state, conn, order, &error).await?;
-            return Err(error.into());
+    let steps = aggregate::steps(last, target);
+    if !steps.is_empty() {
+        return Err(PendingCall::Mirror {
+            order_id: order.parcel().order_id,
+            steps,
+            target,
         }
+        .into());
     }
     store::set_mirrored(conn, &mut order.lock, target).await?;
     Ok(())
-}
-
-/// A 409 from the backend whose order turns out CANCELLED: every unpacked parcel follows it
-/// (committed despite the error) and the caller gets 409 "Order was cancelled by the customer".
-async fn reconcile_on_conflict(
-    state: &AppState,
-    conn: &mut PgConnection,
-    order: &mut LockedOrder,
-    failure: &ApiError,
-) -> TxResult<()> {
-    if !failure.is_status(StatusCode::CONFLICT) {
-        return Ok(());
-    }
-    let order_id = order.parcel().order_id;
-    let backend = state.backend.get_order(order_id).await?;
-    if backend.fulfilment_state != Some(FulfilmentState::Cancelled) {
-        return Ok(());
-    }
-    for parcel in &mut order.parcels {
-        if CANCELLABLE.contains(&parcel.status) {
-            follow_cancellation(state, conn, parcel).await?;
-        }
-    }
-    store::set_mirrored(conn, &mut order.lock, FulfilmentState::Cancelled).await?;
-    Err(TxError::Commit(ApiError::conflict(CANCELLED_BY_CUSTOMER)))
 }
 
 /// Validates, mirrors, applies and saves one parcel transition.
@@ -562,7 +531,7 @@ pub async fn transition(
     apply: impl FnOnce(&mut Shipment),
 ) -> TxResult<ShipmentDto> {
     require(order.parcel(), action, &[from])?;
-    mirror(state, conn, order, to).await?;
+    mirror(conn, order, to).await?;
     let now = state.clock.now();
     let parcel = order.parcel_mut();
     parcel.status = to;
@@ -572,7 +541,7 @@ pub async fn transition(
     Ok(store::view_of(conn, order.parcel()).await?)
 }
 
-/// Runs a locked transition in its own transaction.
+/// Runs a locked transition under the order's guard, its backend calls between transactions.
 async fn locked_transition(
     state: &AppState,
     id: i64,
@@ -580,15 +549,19 @@ async fn locked_transition(
     from: ShipmentStatus,
     to: ShipmentStatus,
     actor: &str,
-    apply: impl FnOnce(&mut Shipment),
+    apply: impl Fn(&mut Shipment),
 ) -> ApiResult<ShipmentDto> {
-    let mut tx = state.pool.begin().await?;
-    let result = async {
-        let mut order = lock_order_of(&mut tx, id).await?;
-        transition(state, &mut tx, &mut order, action, from, to, actor, apply).await
-    }
-    .await;
-    finish(tx, result).await
+    let _guard = deferred::guard_parcel(state, id).await?;
+    let apply = &apply;
+    deferred::run(state, |mut tx| async move {
+        let result = async {
+            let mut order = lock_order_of(&mut tx, id).await?;
+            transition(state, &mut tx, &mut order, action, from, to, actor, apply).await
+        }
+        .await;
+        (tx, result)
+    })
+    .await
 }
 
 /// # Errors
@@ -708,7 +681,6 @@ pub async fn deliver_in(
     actor: &str,
 ) -> TxResult<(ShipmentDto, Shipment)> {
     let mut order = lock_order_of(conn, id).await?;
-    let before = order.lock.mirrored_state;
     let now = state.clock.now();
     let dto = transition(
         state,
@@ -722,7 +694,10 @@ pub async fn deliver_in(
     )
     .await?;
     let parcel = order.parcel().clone();
-    if before != Some(FulfilmentState::Delivered)
+    // This parcel was the order's last one on its way: the backend has just been (or, when an
+    // earlier attempt failed after the backend call, already was) moved to DELIVERED.
+    let statuses: Vec<ShipmentStatus> = order.parcels.iter().map(|p| p.status).collect();
+    if aggregate::aggregate(&statuses) == FulfilmentState::Delivered
         && order.lock.mirrored_state == Some(FulfilmentState::Delivered)
     {
         notifications::enqueue(
@@ -741,42 +716,43 @@ pub async fn deliver_in(
 /// # Errors
 /// 404/409/503.
 pub async fn cancel(state: &AppState, id: i64, actor: &str) -> ApiResult<ShipmentDto> {
-    let mut tx = state.pool.begin().await?;
-    let result = async {
-        let mut order = lock_order_of(&mut tx, id).await?;
-        require(order.parcel(), "cancel", &CANCELLABLE)?;
-        let order_id = order.parcel().order_id;
-        for sibling in &order.parcels {
-            if sibling.status != ShipmentStatus::Cancelled && !CANCELLABLE.contains(&sibling.status)
-            {
-                return Err(ApiError::conflict(format!(
-                    "Cannot cancel order {order_id}: its parcel from {} is already {}",
-                    sibling.location_code, sibling.status
-                ))
-                .into());
+    let _guard = deferred::guard_parcel(state, id).await?;
+    deferred::run(state, |mut tx| async move {
+        let result: TxResult<ShipmentDto> = async {
+            let tx = &mut tx;
+            let mut order = lock_order_of(tx, id).await?;
+            require(order.parcel(), "cancel", &CANCELLABLE)?;
+            let order_id = order.parcel().order_id;
+            for sibling in &order.parcels {
+                if sibling.status != ShipmentStatus::Cancelled
+                    && !CANCELLABLE.contains(&sibling.status)
+                {
+                    return Err(ApiError::conflict(format!(
+                        "Cannot cancel order {order_id}: its parcel from {} is already {}",
+                        sibling.location_code, sibling.status
+                    ))
+                    .into());
+                }
             }
-        }
-        if let Err(error) = state.backend.warehouse_cancel(order_id).await
-            && (!error.is_status(StatusCode::CONFLICT)
-                || state.backend.get_order(order_id).await?.fulfilment_state
-                    != Some(FulfilmentState::Cancelled))
-        {
-            return Err(error.into());
-        }
-        // Already cancelled on the backend: a retried cancel, or a customer cancellation.
-        for parcel in &mut order.parcels {
-            if CANCELLABLE.contains(&parcel.status) {
-                parcel.status = ShipmentStatus::Cancelled;
-                parcel.cancelled_at = Some(state.clock.now());
-                parcel.last_actor = actor.to_owned();
-                store::save(&mut tx, parcel, state.clock.now()).await?;
+            if order.lock.mirrored_state != Some(FulfilmentState::Cancelled) {
+                return Err(PendingCall::WarehouseCancel { order_id }.into());
             }
+            // Cancelled on the backend: by this cancel, a retried one, or the customer.
+            for parcel in &mut order.parcels {
+                if CANCELLABLE.contains(&parcel.status) {
+                    parcel.status = ShipmentStatus::Cancelled;
+                    parcel.cancelled_at = Some(state.clock.now());
+                    parcel.last_actor = actor.to_owned();
+                    store::save(tx, parcel, state.clock.now()).await?;
+                }
+            }
+            store::set_mirrored(tx, &mut order.lock, FulfilmentState::Cancelled).await?;
+            Ok(store::view_of(tx, order.parcel()).await?)
         }
-        store::set_mirrored(&mut tx, &mut order.lock, FulfilmentState::Cancelled).await?;
-        Ok(store::view_of(&mut tx, order.parcel()).await?)
-    }
-    .await;
-    finish(tx, result).await
+        .await;
+        (tx, result)
+    })
+    .await
 }
 
 /// All parcels of an order, oldest first; empty when the caller's order is not released yet.

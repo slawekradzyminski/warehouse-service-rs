@@ -1025,3 +1025,71 @@ async fn eight_orders_are_fulfilled_concurrently_on_three_connections() {
         assert_eq!(app.fulfilment_of(order), "SHIPPED");
     }
 }
+
+#[tokio::test]
+async fn slow_backend_calls_hold_no_connection_and_the_stock_api_stays_available() {
+    let app = app!();
+    assert_eq!(
+        app.stock(
+            "PUT",
+            "/items/3",
+            Some(json!({"initialQuantity": 50, "actor": "admin"}))
+        )
+        .await
+        .status,
+        201
+    );
+    let mut parcels = Vec::new();
+    for order in 200..205 {
+        app.paid_order(order, "client", &[(3, 1)]);
+        parcels.push(release(&app, order).await["id"].as_i64().unwrap());
+    }
+    // Five picks wait on the backend for 3 s each; the pool has three connections.
+    app.backend.lock().unwrap().fulfilment_delay = Duration::from_secs(3);
+    let mut picks = Vec::new();
+    for id in parcels {
+        let base = app.base.clone();
+        let http = app.http.clone();
+        picks.push(tokio::spawn(async move {
+            http.post(format!("{base}/api/v1/warehouse/shipments/{id}/pick"))
+                .header("Authorization", format!("Bearer {}", operator()))
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let reservation = app
+        .stock(
+            "POST",
+            "/reservations",
+            Some(
+                json!({"reservationId": uuid::Uuid::new_v4(), "username": "client",
+                        "lines": [{"productId": 3, "quantity": 1}]}),
+            ),
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert_eq!(reservation.status, 201, "{}", reservation.body);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "the checkout reservation waited {elapsed:?} for a connection"
+    );
+    assert_eq!(
+        app.sql_i64("SELECT count(*) FROM shipments WHERE status = 'PICKED'")
+            .await,
+        0,
+        "nothing is persisted before the backend answers"
+    );
+    for pick in picks {
+        assert_eq!(pick.await.unwrap(), 200);
+    }
+    for order in 200..205 {
+        assert_eq!(app.fulfilment_of(order), "PICKED");
+    }
+    assert_eq!(app.state.order_guards.live(), 0);
+}

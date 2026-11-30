@@ -151,6 +151,12 @@ pub async fn finish<T>(
             let _ = tx.rollback().await;
             Err(error)
         }
+        Err(TxError::Call(call)) => {
+            let _ = tx.rollback().await;
+            Err(ApiError::Internal(format!(
+                "Backend call {call:?} requested outside fulfilment::deferred::run"
+            )))
+        }
     }
 }
 

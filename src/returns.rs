@@ -766,31 +766,40 @@ pub async fn receive(
     .await
 }
 
-/// RECEIVED to REFUNDED: the proportional amount is refunded on the backend first.
+/// RECEIVED to REFUNDED: the proportional amount is refunded on the backend first, outside any
+/// transaction (the refund's request id is derived from the return, so the backend books it
+/// once), then the return is moved under its row lock, validated again.
 ///
 /// # Errors
 /// 404/409/503.
 pub async fn refund(state: &AppState, id: i64) -> ApiResult<ReturnDto> {
     let now = state.clock.now();
+    let entity = {
+        let mut conn = state.pool.acquire().await?;
+        load(&mut conn, id, false, None)
+            .await?
+            .ok_or_else(not_found)?
+    };
+    require(&entity.row, "refund", ReturnStatus::Received)?;
+    let amount = estimated_refund(&entity.row, &entity.items);
+    if amount > Decimal::ZERO {
+        state
+            .backend
+            .refund_order(
+                entity.row.order_id,
+                &crate::backend::OrderRefundRequest {
+                    request_id: name_uuid_from_bytes(
+                        format!("refund-{}", entity.row.id).as_bytes(),
+                    ),
+                    amount,
+                    reference: format!("Return #{}", entity.row.id),
+                },
+            )
+            .await?;
+    }
     transition(state, id, true, async move |_, entity: &mut Return| {
         require(&entity.row, "refund", ReturnStatus::Received)?;
-        let amount = estimated_refund(&entity.row, &entity.items);
-        if amount > Decimal::ZERO {
-            state
-                .backend
-                .refund_order(
-                    entity.row.order_id,
-                    &crate::backend::OrderRefundRequest {
-                        request_id: name_uuid_from_bytes(
-                            format!("refund-{}", entity.row.id).as_bytes(),
-                        ),
-                        amount,
-                        reference: format!("Return #{}", entity.row.id),
-                    },
-                )
-                .await?;
-        }
-        entity.row.refund_amount = Some(amount);
+        entity.row.refund_amount = Some(estimated_refund(&entity.row, &entity.items));
         entity.row.status = ReturnStatus::Refunded;
         entity.row.refunded_at = Some(now);
         Ok(())

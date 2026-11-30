@@ -121,6 +121,8 @@ pub struct Backend {
     pub down: bool,
     /// Fulfilment updates answer 409 for these orders (the customer cancelled meanwhile).
     pub refuse_fulfilment: Vec<i64>,
+    /// How long a fulfilment update takes to answer (a slow backend).
+    pub fulfilment_delay: Duration,
 }
 
 pub type Shared = Arc<Mutex<Backend>>;
@@ -189,6 +191,8 @@ fn backend_router(shared: Shared) -> Router {
         }))
         .route("/internal/v1/orders/{id}/fulfilment", put(|State(s): State<Shared>, headers: axum::http::HeaderMap, Path(id): Path<i64>, axum::Json(body): axum::Json<Value>| async move {
             if let Some(r) = guard(&s, &headers) { return r; }
+            let delay = s.lock().unwrap().fulfilment_delay;
+            tokio::time::sleep(delay).await;
             let mut backend = s.lock().unwrap();
             let state = body["state"].as_str().unwrap_or("").to_owned();
             backend.fulfilment_calls.push((id, state.clone()));

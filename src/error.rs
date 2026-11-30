@@ -44,13 +44,15 @@ pub enum ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-/// The outcome of work inside a transaction: most errors roll it back, but some (a parcel that
-/// follows a customer cancellation, `noRollbackFor` in the Java service) are reported after the
-/// commit.
+/// The outcome of work inside a transaction: most errors roll it back, but some are reported
+/// after the commit, and some ask for a backend call made after the rollback (see
+/// [`crate::fulfilment::deferred`]).
 #[derive(Debug)]
 pub enum TxError {
     Rollback(ApiError),
     Commit(ApiError),
+    /// Roll back, make this backend call without holding a connection, then run the work again.
+    Call(Box<crate::fulfilment::deferred::PendingCall>),
 }
 
 pub type TxResult<T> = Result<T, TxError>;

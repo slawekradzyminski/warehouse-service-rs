@@ -198,6 +198,17 @@ Backend 4xx keep status and `message` (reason phrase when the body has none);
 401 (rejected service token), 5xx, connection failures, timeouts and empty
 bodies become 503 `{"message":"Backend unavailable"}`.
 
+No backend call is made while a transaction or a pooled connection is held (the Java service
+calls inside `@Transactional`). A write that moves the backend (release, a transition that
+advances the order's aggregate, a warehouse cancellation) runs its transaction up to the call,
+rolls it back, makes the call, records the state the backend reached in
+`order_locks.mirrored_state`, and runs the transaction again, which then persists without
+calling. Every write to one order's parcels holds an in-process per-order guard across both
+transactions, so the second one sees the state the first validated; the row locks and the
+validation are repeated in it. The refund of a return and the product lookup of a purchase
+order are made before their transactions. Three slow backend calls therefore no longer exhaust
+the 3-connection pool (the stock API used at checkout stays available).
+
 Request ids derived with `UUID.nameUUIDFromBytes` (MD5, version 3, no
 namespace): `refund-<returnId>`, `return-<returnId>` and
 `purchase-order-<poId>-<requestId>`.
@@ -339,6 +350,7 @@ Durations accept ISO-8601 (`PT5S`) and Spring's simple form (`10s`, `500ms`,
 | Validation with two failing rules on one field | Hibernate Validator picks either message (both observed in the parity runs) | Always the same one | Java is nondeterministic here |
 | JSON coercion | Jackson accepts `"42"` for a number and `1.0` for an int | Rejected with the Spring Boot 400 page | No consumer relies on coercion; strict types catch client bugs |
 | Feed event without `id` | Stalls the feed (`existsById(null)` fails every run) | Logged and skipped (the cursor moves on) | A stalled feed helps nobody |
+| Backend calls and transactions | Backend calls inside `@Transactional`, holding a connection and the order's row lock | No call while a connection is held; an in-process per-order guard spans the call and the two transactions around it (section 4) | Slow backend calls exhausted the 3-connection pool and the stock API answered 503 at checkout |
 | Pool | A request waits 5 s for a connection, opening one may take 30 s in the background | 5 s for both | sqlx bounds the whole acquire |
 | Clock | JVM default zone outside the ledger (UTC in the images) | Always UTC | Same values in every deployment |
 | Logs | Spring pattern and logger names | Same layout, Rust module paths as logger names; ECS JSON with the same fields | Logger names are implementation details |

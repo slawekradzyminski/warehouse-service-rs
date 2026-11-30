@@ -594,7 +594,8 @@ pub async fn get(state: &AppState, id: i64) -> ApiResult<PurchaseOrderDto> {
         .ok_or_else(not_found)
 }
 
-/// Supplier and product snapshots for a draft, resolved before anything local changes.
+/// Supplier and product snapshots for a draft, resolved before anything local changes (the
+/// products are read from the backend with no connection held).
 struct Draft {
     supplier: SupplierRow,
     note: Option<String>,
@@ -602,16 +603,12 @@ struct Draft {
     products: HashMap<i64, Product>,
 }
 
-async fn resolve_draft(
-    state: &AppState,
-    conn: &mut PgConnection,
-    request: &PurchaseOrderRequest,
-) -> ApiResult<Draft> {
+async fn resolve_draft(state: &AppState, request: &PurchaseOrderRequest) -> ApiResult<Draft> {
     let supplier: SupplierRow = sqlx::query_as(
         "SELECT id, name, email, lead_time_days, created_at FROM suppliers WHERE id = $1",
     )
     .bind(request.supplier_id.unwrap_or_default())
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| ApiError::not_found("Supplier not found"))?;
     let mut lines = Vec::new();
@@ -694,9 +691,9 @@ pub async fn create(
     request: &PurchaseOrderRequest,
     actor: &str,
 ) -> ApiResult<PurchaseOrderDto> {
+    let draft = resolve_draft(state, request).await?;
     let mut tx = state.pool.begin().await?;
     let result: TxResult<PurchaseOrderDto> = async {
-        let draft = resolve_draft(state, &mut tx, request).await?;
         let now = state.clock.now();
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO purchase_orders (supplier_id, status, note, created_by, version, created_at, updated_at) \
@@ -769,13 +766,24 @@ pub async fn update(
     id: i64,
     request: &PurchaseOrderRequest,
 ) -> ApiResult<PurchaseOrderDto> {
+    let editable = |po: &PurchaseOrder| {
+        if po.row.status == PurchaseOrderStatus::Draft {
+            Ok(())
+        } else {
+            Err(ApiError::conflict(
+                "Only draft purchase orders can be edited",
+            ))
+        }
+    };
+    {
+        let mut conn = state.pool.acquire().await?;
+        editable(&load(&mut conn, id, false).await?.ok_or_else(not_found)?)?;
+    }
+    let draft = resolve_draft(state, request).await?;
     let mut tx = state.pool.begin().await?;
     let result: TxResult<PurchaseOrderDto> = async {
         let mut po = load(&mut tx, id, true).await?.ok_or_else(not_found)?;
-        if po.row.status != PurchaseOrderStatus::Draft {
-            return Err(ApiError::conflict("Only draft purchase orders can be edited").into());
-        }
-        let draft = resolve_draft(state, &mut tx, request).await?;
+        editable(&po)?;
         sqlx::query("DELETE FROM purchase_order_lines WHERE purchase_order_id = $1")
             .bind(id)
             .execute(&mut *tx)

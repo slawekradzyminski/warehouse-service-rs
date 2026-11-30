@@ -10,8 +10,8 @@ use sqlx::PgConnection;
 use crate::AppState;
 use crate::clock::delta;
 use crate::domain::{Carrier, NotificationTemplate, ShipmentStatus, TrackingStatus};
-use crate::dto::finish;
 use crate::error::{ApiError, ApiResult, TxError, TxResult};
+use crate::fulfilment::deferred;
 use crate::fulfilment::service::{self, lock_order_of, normalise_tracking_number};
 use crate::fulfilment::store::{self, Shipment, ShipmentDto};
 use crate::json::{java_hash_code, ldt, ldt_opt};
@@ -328,31 +328,35 @@ pub async fn ship(
     tracking_number: Option<&str>,
     actor: &str,
 ) -> ApiResult<ShipmentDto> {
-    let mut tx = state.pool.begin().await?;
-    let result: TxResult<ShipmentDto> = async {
-        let simulated = tracking_number.is_none();
-        let number = match tracking_number {
-            None => generate(&mut tx, carrier).await?,
-            Some(raw) => raw.to_owned(),
-        };
-        let number = normalise_tracking_number(carrier, &number)?;
-        let (dto, parcel) =
-            service::ship_in(state, &mut tx, id, carrier, &number, simulated, actor).await?;
-        let (location, description) =
-            scan_text(carrier, &number, TrackingStatus::LabelCreated, &[]);
-        record(
-            &mut tx,
-            parcel.id,
-            TrackingStatus::LabelCreated,
-            &location,
-            &description,
-            state.clock.now(),
-        )
-        .await?;
-        Ok(dto)
-    }
+    let _guard = deferred::guard_parcel(state, id).await?;
+    let outcome = deferred::run(state, |mut tx| async move {
+        let result = async {
+            let tx = &mut tx;
+            let simulated = tracking_number.is_none();
+            let number = match tracking_number {
+                None => generate(tx, carrier).await?,
+                Some(raw) => raw.to_owned(),
+            };
+            let number = normalise_tracking_number(carrier, &number)?;
+            let (dto, parcel) =
+                service::ship_in(state, tx, id, carrier, &number, simulated, actor).await?;
+            let (location, description) =
+                scan_text(carrier, &number, TrackingStatus::LabelCreated, &[]);
+            record(
+                tx,
+                parcel.id,
+                TrackingStatus::LabelCreated,
+                &location,
+                &description,
+                state.clock.now(),
+            )
+            .await?;
+            Ok(dto)
+        }
+        .await;
+        (tx, result)
+    })
     .await;
-    let outcome = finish(tx, result).await;
     state.trigger_notifications();
     outcome
 }
@@ -362,23 +366,27 @@ pub async fn ship(
 /// # Errors
 /// 404/409/503.
 pub async fn deliver(state: &AppState, id: i64, actor: &str) -> ApiResult<ShipmentDto> {
-    let mut tx = state.pool.begin().await?;
-    let result: TxResult<ShipmentDto> = async {
-        let (dto, parcel) = service::deliver_in(state, &mut tx, id, actor).await?;
-        let tracking_number = parcel.tracking_number.clone().unwrap_or_default();
-        record(
-            &mut tx,
-            parcel.id,
-            TrackingStatus::Delivered,
-            city(&tracking_number),
-            "Delivery confirmed by the warehouse",
-            state.clock.now(),
-        )
-        .await?;
-        Ok(dto)
-    }
+    let _guard = deferred::guard_parcel(state, id).await?;
+    let outcome = deferred::run(state, |mut tx| async move {
+        let result = async {
+            let tx = &mut tx;
+            let (dto, parcel) = service::deliver_in(state, tx, id, actor).await?;
+            let tracking_number = parcel.tracking_number.clone().unwrap_or_default();
+            record(
+                tx,
+                parcel.id,
+                TrackingStatus::Delivered,
+                city(&tracking_number),
+                "Delivery confirmed by the warehouse",
+                state.clock.now(),
+            )
+            .await?;
+            Ok(dto)
+        }
+        .await;
+        (tx, result)
+    })
     .await;
-    let outcome = finish(tx, result).await;
     state.trigger_notifications();
     outcome
 }
@@ -436,20 +444,24 @@ fn advanceable(shipment: &Shipment) -> bool {
 /// # Errors
 /// 404, 409 `Only simulated SHIPPED shipments can be advanced`, 503.
 pub async fn advance(state: &AppState, id: i64, actor: &str) -> ApiResult<TrackingDto> {
-    let mut tx = state.pool.begin().await?;
-    let result: TxResult<TrackingDto> = async {
-        let shipment = lock_order_of(&mut tx, id).await?.parcel().clone();
-        if !advanceable(&shipment) {
-            return Err(ApiError::conflict(NOT_ADVANCEABLE).into());
+    let _guard = deferred::guard_parcel(state, id).await?;
+    let outcome = deferred::run(state, |mut tx| async move {
+        let result = async {
+            let tx = &mut tx;
+            let shipment = lock_order_of(tx, id).await?.parcel().clone();
+            if !advanceable(&shipment) {
+                return Err(ApiError::conflict(NOT_ADVANCEABLE).into());
+            }
+            step(state, tx, &shipment, state.clock.now(), actor).await?;
+            let shipment = store::find(tx, id)
+                .await?
+                .ok_or_else(service::shipment_not_found)?;
+            Ok(tracking(state, tx, &shipment).await?)
         }
-        step(state, &mut tx, &shipment, state.clock.now(), actor).await?;
-        let shipment = store::find(&mut tx, id)
-            .await?
-            .ok_or_else(service::shipment_not_found)?;
-        Ok(tracking(state, &mut tx, &shipment).await?)
-    }
+        .await;
+        (tx, result)
+    })
     .await;
-    let outcome = finish(tx, result).await;
     state.trigger_notifications();
     outcome
 }
@@ -457,19 +469,23 @@ pub async fn advance(state: &AppState, id: i64, actor: &str) -> ApiResult<Tracki
 /// Scheduled step: advances the parcel by one scan if it is still a simulated SHIPPED parcel
 /// whose latest scan is at least one step interval old.
 async fn advance_if_idle(state: &AppState, id: i64, now: NaiveDateTime) -> ApiResult<bool> {
-    let mut tx = state.pool.begin().await?;
-    let result: TxResult<bool> = async {
-        let shipment = lock_order_of(&mut tx, id).await?.parcel().clone();
-        let last = history(&mut tx, id).await?.last().map(|e| e.occurred_at);
-        let cutoff = now - delta(state.config.carrier_step_interval);
-        if !advanceable(&shipment) || last.is_some_and(|at| at > cutoff) {
-            return Ok(false);
+    let _guard = deferred::guard_parcel(state, id).await?;
+    let outcome = deferred::run(state, |mut tx| async move {
+        let result = async {
+            let tx = &mut tx;
+            let shipment = lock_order_of(tx, id).await?.parcel().clone();
+            let last = history(tx, id).await?.last().map(|e| e.occurred_at);
+            let cutoff = now - delta(state.config.carrier_step_interval);
+            if !advanceable(&shipment) || last.is_some_and(|at| at > cutoff) {
+                return Ok(false);
+            }
+            step(state, tx, &shipment, now, CARRIER_ACTOR).await?;
+            Ok(true)
         }
-        step(state, &mut tx, &shipment, now, CARRIER_ACTOR).await?;
-        Ok(true)
-    }
+        .await;
+        (tx, result)
+    })
     .await;
-    let outcome = finish(tx, result).await;
     state.trigger_notifications();
     outcome
 }
@@ -553,6 +569,9 @@ impl From<TxError> for ApiError {
     fn from(error: TxError) -> Self {
         match error {
             TxError::Rollback(error) | TxError::Commit(error) => error,
+            TxError::Call(call) => ApiError::Internal(format!(
+                "Backend call {call:?} requested outside fulfilment::deferred::run"
+            )),
         }
     }
 }

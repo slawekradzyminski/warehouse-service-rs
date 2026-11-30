@@ -38,6 +38,7 @@ use crate::auth::{KeyCache, ServiceToken};
 use crate::backend::BackendClient;
 use crate::clock::Clock;
 use crate::config::{Config, Transport};
+use crate::fulfilment::deferred::OrderGuards;
 use crate::metrics::Metrics;
 use crate::stock::ledger::Readiness;
 
@@ -57,6 +58,8 @@ pub struct Inner {
     pub level_lock: Mutex<()>,
     pub reaper_lock: Mutex<()>,
     pub poll_lock: Mutex<()>,
+    /// Serialises the writes to one order's parcels across their backend calls.
+    pub order_guards: OrderGuards,
 }
 
 #[derive(Clone)]
@@ -96,6 +99,7 @@ impl AppState {
             level_lock: Mutex::new(()),
             reaper_lock: Mutex::new(()),
             poll_lock: Mutex::new(()),
+            order_guards: OrderGuards::default(),
         }))
     }
 

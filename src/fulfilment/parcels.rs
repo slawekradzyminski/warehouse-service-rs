@@ -17,6 +17,7 @@ use crate::dto::finish;
 use crate::error::{ApiError, ApiResult, TxResult};
 use crate::fulfilment::aggregate;
 use crate::fulfilment::allocator::{self, Line, Location};
+use crate::fulfilment::deferred;
 use crate::fulfilment::service::{self, lock_order_of, require, shipment_not_found};
 use crate::fulfilment::store::{self, SHIPMENT_COLUMNS, Shipment, ShipmentDto, ShipmentLine};
 
@@ -255,6 +256,7 @@ pub async fn reallocate(
     actor: &str,
 ) -> ApiResult<ShipmentDto> {
     prepare(state, id).await?;
+    let _guard = deferred::guard_parcel(state, id).await?;
     let mut tx = state.pool.begin().await?;
     let result: TxResult<ShipmentDto> = async {
         let order = lock_order_of(&mut tx, id).await?;
@@ -317,6 +319,7 @@ pub async fn short_pick(
     actor: &str,
 ) -> ApiResult<ShipmentDto> {
     prepare(state, id).await?;
+    let _guard = deferred::guard_parcel(state, id).await?;
     let mut tx = state.pool.begin().await?;
     let result: TxResult<ShipmentDto> = async {
         let order = lock_order_of(&mut tx, id).await?;

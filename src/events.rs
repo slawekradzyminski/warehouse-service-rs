@@ -29,6 +29,7 @@ use crate::backend::FeedEvent;
 use crate::correlation;
 use crate::dto::finish;
 use crate::error::{ApiError, ApiResult, TxResult};
+use crate::fulfilment::deferred::OrderGuard;
 use crate::fulfilment::service as shipments;
 use crate::stock::jobs::{self as stock, STOCK_RESTORE_REQUESTED};
 
@@ -121,6 +122,16 @@ async fn handle(state: &AppState, conn: &mut PgConnection, event: &FeedEvent) ->
         other => tracing::debug!("Ignoring event {} of type {other}", event.id_text()),
     }
     Ok(())
+}
+
+/// The guard of the order an `order.cancelled` event changes, taken before its transaction so
+/// it waits for a write of that order still calling the backend.
+async fn guard_for(state: &AppState, event: &FeedEvent) -> Option<OrderGuard> {
+    if event.kind() != ORDER_CANCELLED {
+        return None;
+    }
+    let order_id = order_id(event).ok()?;
+    Some(state.order_guards.lock(order_id).await)
 }
 
 async fn processed(conn: &mut PgConnection, event: &FeedEvent) -> ApiResult<bool> {
@@ -291,6 +302,7 @@ async fn process(state: &AppState, event: &FeedEvent) -> Outcome {
         );
         return skip(state, event).await;
     }
+    let guard = guard_for(state, event).await;
     let result = async {
         let mut tx = state.pool.begin().await?;
         let result: TxResult<Outcome> = async {
@@ -308,6 +320,7 @@ async fn process(state: &AppState, event: &FeedEvent) -> Outcome {
         finish(tx, result).await
     }
     .await;
+    drop(guard);
     state.trigger_notifications();
     match result {
         Ok(outcome) => {
@@ -405,6 +418,7 @@ pub async fn process_delivered(state: &AppState, event: &FeedEvent) -> ApiResult
                 if event.kind() == STOCK_RESTORE_REQUESTED {
                     stock::restore(state, event).await?;
                 }
+                let _guard = guard_for(state, event).await;
                 let mut tx = state.pool.begin().await?;
                 let result: TxResult<bool> = async {
                     if processed(&mut tx, event).await? {

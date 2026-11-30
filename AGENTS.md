@@ -38,5 +38,8 @@ cargo test --locked
   migration: the checksums are validated against `flyway_schema_history`.
 - Keep the write order "validate locally, call the backend, then persist", and the lock order
   `order_locks` row, then the parcel row, then stock items in product id order.
+- Never call the backend while a transaction or a pooled connection is held. Writes that move
+  the backend go through `fulfilment::deferred::run` under the order's guard
+  (`state.order_guards`); take a guard only while holding no connection and no other guard.
 - Do not change what other services see (the backend's internal API calls, the broker queue
   and its failure semantics, the Compose healthcheck contract) without updating `PORTING.md`.
