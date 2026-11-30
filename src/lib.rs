@@ -79,12 +79,17 @@ impl AppState {
     pub fn new(config: Config, pool: PgPool, clock: Arc<Clock>) -> Self {
         let backend = BackendClient::new(
             &config.backend_base_url,
-            &config.service_token,
+            config.service_token.expose(),
             config.backend_connect_timeout,
             config.backend_read_timeout,
         );
         let keys = KeyCache::new(backend.clone(), config.jwks_refresh_interval);
-        let service_token = ServiceToken::new(config.backend_service_token.as_deref());
+        let service_token = ServiceToken::new(
+            config
+                .backend_service_token
+                .as_ref()
+                .map(crate::config::Secret::expose),
+        );
         AppState(Arc::new(Inner {
             config,
             pool,

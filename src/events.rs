@@ -582,7 +582,7 @@ async fn consume_once(state: &AppState, index: usize) -> Result<(), String> {
         .container_id(format!("{CONSUMER}-{}", uuid::Uuid::new_v4()))
         .sasl_profile(SaslProfile::Plain {
             username: broker.user.clone(),
-            password: broker.password.clone(),
+            password: broker.password.expose().to_owned(),
         })
         .open(url.as_str())
         .await

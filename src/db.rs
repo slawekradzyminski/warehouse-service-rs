@@ -89,7 +89,7 @@ pub fn connect_options(config: &DatabaseConfig) -> PgConnectOptions {
         .port(config.port)
         .database(&config.database)
         .username(&config.username)
-        .password(&config.password)
+        .password(config.password.expose())
         .options([("search_path", SCHEMA)])
 }
 

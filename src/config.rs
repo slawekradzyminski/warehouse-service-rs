@@ -11,13 +11,36 @@ pub enum Transport {
     Broker,
 }
 
+/// A password or token: `Debug` prints `"[REDACTED]"`, so printing a configuration (or any
+/// struct holding one) never shows the value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Secret(value.into())
+    }
+
+    /// The value, for the one place that has to send it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"[REDACTED]\"")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
     pub host: String,
     pub port: u16,
     pub database: String,
     pub username: String,
-    pub password: String,
+    pub password: Secret,
     pub max_connections: u32,
 }
 
@@ -26,7 +49,7 @@ pub struct BrokerConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
-    pub password: String,
+    pub password: Secret,
     pub address: String,
     pub concurrency: usize,
 }
@@ -46,8 +69,8 @@ pub struct Config {
     pub backend_base_url: String,
     pub backend_connect_timeout: Duration,
     pub backend_read_timeout: Duration,
-    pub service_token: String,
-    pub backend_service_token: Option<String>,
+    pub service_token: Secret,
+    pub backend_service_token: Option<Secret>,
     pub jwks_refresh_interval: Duration,
     pub events_enabled: bool,
     pub transport: Transport,
@@ -150,7 +173,7 @@ impl Config {
             port,
             database,
             username: env.string("SPRING_DATASOURCE_USERNAME", "postgres"),
-            password: env.string("SPRING_DATASOURCE_PASSWORD", "postgres"),
+            password: Secret::new(env.string("SPRING_DATASOURCE_PASSWORD", "postgres")),
             max_connections: env.number("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", 3)?,
         };
 
@@ -211,8 +234,8 @@ impl Config {
                 .to_owned(),
             backend_connect_timeout: env.duration("BACKEND_CONNECT_TIMEOUT", "2s")?,
             backend_read_timeout: env.duration("BACKEND_READ_TIMEOUT", "10s")?,
-            service_token,
-            backend_service_token,
+            service_token: Secret::new(service_token),
+            backend_service_token: backend_service_token.map(Secret::new),
             jwks_refresh_interval: env.duration("JWT_JWKS_REFRESH_INTERVAL", "10s")?,
             events_enabled: env.boolean("WAREHOUSE_EVENTS_ENABLED", true)?,
             transport,
@@ -221,7 +244,7 @@ impl Config {
                 host: broker_host,
                 port: broker_port,
                 user: env.string("SPRING_ARTEMIS_USER", "admin"),
-                password: env.string("SPRING_ARTEMIS_PASSWORD", "admin"),
+                password: Secret::new(env.string("SPRING_ARTEMIS_PASSWORD", "admin")),
                 address: env.string("EVENTS_BROKER_ADDRESS", "awesome.commerce.events"),
                 concurrency: env.number("EVENTS_BROKER_CONCURRENCY", 1usize)?.max(1),
             },
@@ -415,12 +438,34 @@ mod tests {
         assert_eq!(config.port, 4003);
         assert_eq!(config.database.host, "localhost");
         assert_eq!(config.database.database, "testdb");
-        assert_eq!(config.service_token, "local-warehouse-token");
+        assert_eq!(config.service_token.expose(), "local-warehouse-token");
         assert!(config.backend_service_token.is_none());
         assert_eq!(config.transport, Transport::Feed);
         assert_eq!(config.carrier_step_interval, Duration::from_secs(120));
         assert!(!config.seed_demo_data);
         assert!(config.exposes("prometheus") && !config.exposes("info"));
+    }
+
+    #[test]
+    fn debug_output_never_shows_passwords_or_tokens() {
+        let config = Config::from_vars(&vars(&[
+            ("SPRING_DATASOURCE_PASSWORD", "db-secret-1"),
+            ("SPRING_ARTEMIS_PASSWORD", "broker-secret-2"),
+            ("WAREHOUSE_SERVICE_TOKEN", "warehouse-secret-3"),
+            ("BACKEND_SERVICE_TOKEN", "backend-secret-4"),
+        ]))
+        .unwrap();
+        let printed = format!("{config:?} {config:#?}");
+        for secret in [
+            "db-secret-1",
+            "broker-secret-2",
+            "warehouse-secret-3",
+            "backend-secret-4",
+        ] {
+            assert!(!printed.contains(secret), "{secret} printed");
+        }
+        assert!(printed.contains("password: \"[REDACTED]\""));
+        assert_eq!(config.database.password.expose(), "db-secret-1");
     }
 
     #[test]
