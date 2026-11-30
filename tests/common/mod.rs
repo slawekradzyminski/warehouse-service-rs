@@ -104,6 +104,25 @@ fn postgres_port() -> Option<u16> {
     })
 }
 
+/// Without Docker the integration tests are skipped, loudly: the message goes straight to
+/// stderr (not through the captured `eprintln!`). With `CI` or `WAREHOUSE_TESTS_REQUIRE_DB`
+/// set, a missing database fails the test instead.
+fn skip_without_database() {
+    use std::io::Write as _;
+    let required = ["CI", "WAREHOUSE_TESTS_REQUIRE_DB"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty() && value != "false"));
+    assert!(
+        !required,
+        "Docker with postgres:16 is required for the integration tests (CI or WAREHOUSE_TESTS_REQUIRE_DB is set)"
+    );
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED {}: Docker with postgres:16 is needed for the integration tests",
+        std::thread::current().name().unwrap_or("integration test")
+    );
+}
+
 /// The backend as the warehouse sees it: products, orders and everything the warehouse sent.
 #[derive(Default)]
 pub struct Backend {
@@ -286,7 +305,7 @@ impl TestApp {
 
     pub async fn start_with(extra: &[(&str, &str)]) -> Option<TestApp> {
         let Some(port) = postgres_port() else {
-            eprintln!("skipped: Docker with postgres:16 is needed for the integration tests");
+            skip_without_database();
             return None;
         };
         let database = format!("t_{}", uuid::Uuid::new_v4().simple());

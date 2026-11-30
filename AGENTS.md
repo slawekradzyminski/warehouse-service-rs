@@ -24,7 +24,9 @@ cargo test --locked
   formula ignores that file and its older clippy misses lints that fail CI; on macOS run
   cargo with `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
 - The integration tests start a disposable `postgres:16` container through `docker` (or use
-  `WAREHOUSE_TEST_DATABASE_URL`). Without Docker they are skipped with a message.
+  the one on `WAREHOUSE_TEST_POSTGRES_PORT`). Without Docker each test prints `SKIPPED <name>`
+  to stderr and passes; with `CI` (set by GitHub Actions) or `WAREHOUSE_TESTS_REQUIRE_DB` set
+  it fails instead, so CI never passes without running them.
 - Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
 - When the Dockerfile, the migrations or runtime config change, also build the image and run
   `scripts/native-smoke.sh warehouse-service-rs:local`, as CI does.
