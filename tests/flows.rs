@@ -1132,3 +1132,44 @@ async fn http_metrics_label_custom_methods_as_other_and_unmatched_paths_by_patte
         assert!(!body.contains(raw), "{raw} leaked into a label: {body}");
     }
 }
+
+#[tokio::test]
+async fn lists_filter_by_a_bound_status() {
+    let app = app!();
+    app.paid_order(300, "client", &[(3, 1)]);
+    app.paid_order(301, "client", &[(3, 1)]);
+    let first = release(&app, 300).await["id"].as_i64().unwrap();
+    release(&app, 301).await;
+    let picked = app
+        .post(
+            &format!("/api/v1/warehouse/shipments/{first}/pick"),
+            &operator(),
+            json!({}),
+        )
+        .await;
+    assert_eq!(picked.status, 200, "{}", picked.body);
+    for (status, expected) in [("PICKED", 1), ("AWAITING_PICK", 1), ("SHIPPED", 0)] {
+        let page = app
+            .get(
+                &format!("/api/v1/warehouse/shipments?status={status}"),
+                &operator(),
+            )
+            .await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert_eq!(page.body["totalElements"], expected, "{status}");
+        assert_eq!(page.body["content"].as_array().unwrap().len(), expected);
+    }
+    assert_eq!(
+        app.get("/api/v1/warehouse/shipments", &operator())
+            .await
+            .body["totalElements"],
+        2
+    );
+    let drafts = app
+        .get("/api/v1/admin/purchase-orders?status=DRAFT", &admin())
+        .await;
+    assert_eq!(
+        (drafts.status, drafts.body["totalElements"].clone()),
+        (200, json!(0))
+    );
+}

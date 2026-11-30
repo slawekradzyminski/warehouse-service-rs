@@ -575,19 +575,26 @@ pub async fn list(
     size: i64,
 ) -> ApiResult<PageDto<PurchaseOrderDto>> {
     let mut conn = state.pool.acquire().await?;
-    let filter = status.map_or(String::new(), |s| format!("WHERE p.status = '{s}'"));
-    let rows: Vec<PoRow> = sqlx::query_as(&format!(
-        "SELECT {PO_COLUMNS} FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id {filter} \
-         ORDER BY p.id DESC LIMIT $1 OFFSET $2"
-    ))
-    .bind(size)
-    .bind(page * size)
-    .fetch_all(&mut *conn)
-    .await?;
-    let total: i64 =
-        sqlx::query_scalar(&format!("SELECT count(*) FROM purchase_orders p {filter}"))
-            .fetch_one(&mut *conn)
-            .await?;
+    // The status is bound as a parameter; only the placeholder is formatted in.
+    let filter = |placeholder: &str| {
+        status.map_or(String::new(), |_| format!("WHERE p.status = {placeholder}"))
+    };
+    let select = format!(
+        "SELECT {PO_COLUMNS} FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id {} \
+         ORDER BY p.id DESC LIMIT $1 OFFSET $2",
+        filter("$3")
+    );
+    let counting = format!("SELECT count(*) FROM purchase_orders p {}", filter("$1"));
+    let mut rows_query = sqlx::query_as::<_, PoRow>(&select)
+        .bind(size)
+        .bind(page * size);
+    let mut count_query = sqlx::query_scalar::<_, i64>(&counting);
+    if let Some(status) = status {
+        rows_query = rows_query.bind(status);
+        count_query = count_query.bind(status);
+    }
+    let rows = rows_query.fetch_all(&mut *conn).await?;
+    let total = count_query.fetch_one(&mut *conn).await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     let mut lines = lines_of(&mut conn, &ids).await?;
     let content = rows

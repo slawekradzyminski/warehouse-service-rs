@@ -380,19 +380,25 @@ pub async fn list(
 ) -> ApiResult<PageDto<ShipmentDto>> {
     let (parcels, total) = {
         let mut conn = state.pool.acquire().await?;
-        let filter = status.map_or(String::new(), |s| format!("WHERE status = '{s}'"));
-        let parcels: Vec<Shipment> = sqlx::query_as(&format!(
-            "SELECT {SHIPMENT_COLUMNS} FROM shipments {filter} ORDER BY created_at, id LIMIT $1 OFFSET $2"
-        ))
-        .bind(size)
-        .bind(page * size)
-        .fetch_all(&mut *conn)
-        .await?;
-        let total = dto::count(
-            &mut conn,
-            &format!("SELECT count(*) FROM shipments {filter}"),
-        )
-        .await?;
+        // The status is bound as a parameter; only the placeholder is formatted in.
+        let filter = |placeholder: &str| {
+            status.map_or(String::new(), |_| format!("WHERE status = {placeholder}"))
+        };
+        let select = format!(
+            "SELECT {SHIPMENT_COLUMNS} FROM shipments {} ORDER BY created_at, id LIMIT $1 OFFSET $2",
+            filter("$3")
+        );
+        let counting = format!("SELECT count(*) FROM shipments {}", filter("$1"));
+        let mut page_query = sqlx::query_as::<_, Shipment>(&select)
+            .bind(size)
+            .bind(page * size);
+        let mut count_query = sqlx::query_scalar::<_, i64>(&counting);
+        if let Some(status) = status {
+            page_query = page_query.bind(status);
+            count_query = count_query.bind(status);
+        }
+        let parcels = page_query.fetch_all(&mut *conn).await?;
+        let total = count_query.fetch_one(&mut *conn).await?;
         (parcels, total)
     };
     fill_legacy_lines(state, &parcels).await?;
