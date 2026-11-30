@@ -1,5 +1,5 @@
-//! Test harness: a disposable PostgreSQL (one Docker container per machine, one database per
-//! test), an in-process fake of the backend's internal API and the service's router on a
+//! Test harness: a disposable PostgreSQL (one Docker container per test process, one database
+//! per test), an in-process fake of the backend's internal API and the service's router on a
 //! random port. Scheduled jobs do not run; tests drive them explicitly, as the Java flow
 //! tests do.
 
@@ -23,88 +23,137 @@ use warehouse_service_rs::config::Config;
 use warehouse_service_rs::{AppState, db, routes};
 
 pub const BACKEND_TOKEN: &str = "test-backend-service-token";
-const CONTAINER: &str = "warehouse-rs-tests-postgres";
 const KEY: &str = include_str!("../fixtures/test-signing-key.pem");
 const OTHER_KEY: &str = include_str!("../fixtures/other-key.pem");
 /// The base64url modulus of `test-signing-key.pem` (`openssl rsa -noout -modulus`), as the JWKS serves it.
 const MODULUS: &str = include_str!("../fixtures/test-signing-key.n");
 pub const KID: &str = "test-key";
 
-/// The host port of the shared test Postgres, started on first use; `None` without Docker.
-fn postgres_port() -> Option<u16> {
-    static PORT: OnceLock<Option<u16>> = OnceLock::new();
-    *PORT.get_or_init(|| {
-        if let Ok(port) = std::env::var("WAREHOUSE_TEST_POSTGRES_PORT") {
-            return port.parse().ok();
-        }
-        let running = Command::new("docker")
-            .args(["port", CONTAINER, "5432"])
+/// The production PostgreSQL image (as pinned in the stack's Compose files).
+const POSTGRES_IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+
+/// Where the test databases are created.
+pub struct Database {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+}
+
+/// The test PostgreSQL, set up on first use; `None` without Docker.
+///
+/// 1. `TEST_DATABASE_URL` (`postgres://user:password@host:port`), or the older
+///    `WAREHOUSE_TEST_POSTGRES_PORT` (a `postgres`/`postgres` server on 127.0.0.1).
+/// 2. Otherwise a disposable container of [`POSTGRES_IMAGE`] on a random local port, named
+///    after this test process and removed (`--rm` plus a stop) as soon as the process exits.
+fn database() -> Option<&'static Database> {
+    static DATABASE: OnceLock<Option<Database>> = OnceLock::new();
+    DATABASE
+        .get_or_init(|| {
+            if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
+                return Some(parse_database_url(&url));
+            }
+            if let Ok(port) = std::env::var("WAREHOUSE_TEST_POSTGRES_PORT") {
+                return Some(Database {
+                    host: "127.0.0.1".into(),
+                    port: port.trim().parse().expect("WAREHOUSE_TEST_POSTGRES_PORT"),
+                    user: "postgres".into(),
+                    password: "postgres".into(),
+                });
+            }
+            start_container()
+        })
+        .as_ref()
+}
+
+fn parse_database_url(url: &str) -> Database {
+    let rest = url
+        .trim_start_matches("postgres://")
+        .trim_start_matches("postgresql://");
+    let (credentials, location) = rest
+        .split_once('@')
+        .expect("TEST_DATABASE_URL: postgres://user:password@host:port");
+    let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
+    let location = location.split(['/', '?']).next().unwrap_or(location);
+    let (host, port) = location.split_once(':').unwrap_or((location, "5432"));
+    Database {
+        host: host.into(),
+        port: port.parse().expect("TEST_DATABASE_URL port"),
+        user: user.into(),
+        password: password.into(),
+    }
+}
+
+fn start_container() -> Option<Database> {
+    let name = format!("warehouse-rs-test-{}", std::process::id());
+    let started = Command::new("docker")
+        .args(["run", "-d", "--rm", "--name", &name])
+        .args(["--tmpfs", "/var/lib/postgresql/data"])
+        .args(["-e", "POSTGRES_PASSWORD=postgres", "-p", "127.0.0.1::5432"])
+        .arg(POSTGRES_IMAGE)
+        .args(["-c", "max_connections=400", "-c", "fsync=off"])
+        .output()
+        .ok()?;
+    if !started.status.success() {
+        eprintln!(
+            "cannot start test Postgres: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        return None;
+    }
+    // Stops (and so, with --rm, removes) the container once this process is gone, however the
+    // tests end.
+    let _ = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "while kill -0 {} 2>/dev/null; do sleep 1; done; docker stop -t 1 {name} >/dev/null 2>&1",
+            std::process::id()
+        ))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    for _ in 0..60 {
+        let ready = Command::new("docker")
+            .args([
+                "exec",
+                &name,
+                "pg_isready",
+                "-U",
+                "postgres",
+                "-h",
+                "127.0.0.1",
+            ])
             .output()
             .ok()?;
-        let mapped = if running.status.success() {
-            String::from_utf8_lossy(&running.stdout).to_string()
-        } else {
-            let _ = Command::new("docker")
-                .args(["rm", "-f", CONTAINER])
-                .output();
-            let started = Command::new("docker")
-                .args([
-                    "run",
-                    "-d",
-                    "--name",
-                    CONTAINER,
-                    "--tmpfs",
-                    "/var/lib/postgresql/data",
-                    "-e",
-                    "POSTGRES_PASSWORD=postgres",
-                    "-p",
-                    "127.0.0.1::5432",
-                    "postgres:16.14-bookworm",
-                    "-c",
-                    "max_connections=400",
-                    "-c",
-                    "fsync=off",
-                ])
-                .output()
-                .ok()?;
-            if !started.status.success() {
-                eprintln!(
-                    "cannot start test Postgres: {}",
-                    String::from_utf8_lossy(&started.stderr)
-                );
-                return None;
-            }
-            for _ in 0..60 {
-                let ready = Command::new("docker")
-                    .args(["exec", CONTAINER, "pg_isready", "-U", "postgres"])
-                    .output()
-                    .ok()?;
-                if ready.status.success() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            std::thread::sleep(Duration::from_secs(1));
-            let port = Command::new("docker")
-                .args(["port", CONTAINER, "5432"])
-                .output()
-                .ok()?;
-            String::from_utf8_lossy(&port.stdout).to_string()
-        };
-        mapped
-            .lines()
-            .next()?
-            .rsplit(':')
-            .next()?
-            .trim()
-            .parse()
-            .ok()
+        if ready.status.success() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let mapped = Command::new("docker")
+        .args(["port", &name, "5432/tcp"])
+        .output()
+        .ok()?;
+    let port = String::from_utf8_lossy(&mapped.stdout)
+        .lines()
+        .next()?
+        .rsplit(':')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Database {
+        host: "127.0.0.1".into(),
+        port,
+        user: "postgres".into(),
+        password: "postgres".into(),
     })
 }
 
 /// Without Docker the integration tests are skipped, loudly: the message goes straight to
-/// stderr (not through the captured `eprintln!`). With `CI` or `WAREHOUSE_TESTS_REQUIRE_DB`
-/// set, a missing database fails the test instead.
+/// stderr (not through the captured `eprintln!`). With `CI` (or the older
+/// `WAREHOUSE_TESTS_REQUIRE_DB`) set, a missing database fails the test instead.
 fn skip_without_database() {
     use std::io::Write as _;
     let required = ["CI", "WAREHOUSE_TESTS_REQUIRE_DB"]
@@ -112,11 +161,11 @@ fn skip_without_database() {
         .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty() && value != "false"));
     assert!(
         !required,
-        "Docker with postgres:16 is required for the integration tests (CI or WAREHOUSE_TESTS_REQUIRE_DB is set)"
+        "Docker is required for the integration tests on CI: cannot start {POSTGRES_IMAGE} (set TEST_DATABASE_URL to use another server)"
     );
     let _ = writeln!(
         std::io::stderr(),
-        "SKIPPED {}: Docker with postgres:16 is needed for the integration tests",
+        "SKIPPED {}: Docker (or TEST_DATABASE_URL) is needed for the integration tests",
         std::thread::current().name().unwrap_or("integration test")
     );
 }
@@ -303,18 +352,20 @@ impl TestApp {
     }
 
     pub async fn start_with(extra: &[(&str, &str)]) -> Option<TestApp> {
-        let Some(port) = postgres_port() else {
+        let Some(server) = database() else {
             skip_without_database();
             return None;
         };
         let database = format!("t_{}", uuid::Uuid::new_v4().simple());
+        let admin_options = sqlx::postgres::PgConnectOptions::new()
+            .host(&server.host)
+            .port(server.port)
+            .username(&server.user)
+            .password(&server.password)
+            .database("postgres");
         let mut admin = None;
-        for _ in 0..20 {
-            match sqlx::PgPool::connect(&format!(
-                "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-            ))
-            .await
-            {
+        for _ in 0..40 {
+            match sqlx::PgPool::connect_with(admin_options.clone()).await {
                 Ok(pool) => {
                     admin = Some(pool);
                     break;
@@ -336,15 +387,17 @@ impl TestApp {
         let backend_address: SocketAddr = backend_listener.local_addr().unwrap();
         tokio::spawn(axum::serve(backend_listener, backend_router(backend.clone())).into_future());
 
-        let port_text = port.to_string();
         let backend_url = format!("http://{backend_address}");
         let mut vars: HashMap<String, String> = [
             (
                 "SPRING_DATASOURCE_URL",
                 format!(
-                    "jdbc:postgresql://127.0.0.1:{port_text}/{database}?currentSchema=warehouse"
+                    "jdbc:postgresql://{}:{}/{database}?currentSchema=warehouse",
+                    server.host, server.port
                 ),
             ),
+            ("SPRING_DATASOURCE_USERNAME", server.user.clone()),
+            ("SPRING_DATASOURCE_PASSWORD", server.password.clone()),
             ("BACKEND_BASE_URL", backend_url),
             ("BACKEND_SERVICE_TOKEN", BACKEND_TOKEN.to_owned()),
             ("WAREHOUSE_SEED_DEMO_DATA", "true".to_owned()),

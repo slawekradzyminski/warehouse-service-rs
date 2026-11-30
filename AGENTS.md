@@ -23,10 +23,12 @@ cargo test --locked
 - Run them with the toolchain pinned in `rust-toolchain.toml` (rustup). Homebrew's `rust`
   formula ignores that file and its older clippy misses lints that fail CI; on macOS run
   cargo with `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
-- The integration tests start a disposable `postgres:16` container through `docker` (or use
-  the one on `WAREHOUSE_TEST_POSTGRES_PORT`). Without Docker each test prints `SKIPPED <name>`
-  to stderr and passes; with `CI` (set by GitHub Actions) or `WAREHOUSE_TESTS_REQUIRE_DB` set
-  it fails instead, so CI never passes without running them.
+- The integration tests use `TEST_DATABASE_URL` (`postgres://user:password@host:port`; the older
+  `WAREHOUSE_TEST_POSTGRES_PORT` still works) or else start a disposable container of the
+  production `postgres:16.14-bookworm` image through `docker`, removed when the test process
+  exits. Without Docker each test prints `SKIPPED <name>` to stderr and passes; with `CI` (set
+  by GitHub Actions) or `WAREHOUSE_TESTS_REQUIRE_DB` set it fails instead, so CI never passes
+  without running them.
 - Silence a lint per item with `#[expect(..., reason = "...")]`. Use `#[allow(...)]` only where
   the lint does not fire on every build (cfg-dependent, macro-generated), with a comment saying why.
 - When the Dockerfile, the migrations or runtime config change, also build the image and run
