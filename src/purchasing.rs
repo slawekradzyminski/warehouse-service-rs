@@ -305,9 +305,29 @@ pub struct ReorderSuggestionDto {
     pub product_id: i64,
     pub product_name: Option<String>,
     pub category: Option<String>,
-    pub stock_quantity: i32,
-    pub incoming_quantity: i32,
-    pub suggested_quantity: i32,
+    // 64-bit so that the sums below cannot overflow; the JSON numbers are the same.
+    pub stock_quantity: i64,
+    pub incoming_quantity: i64,
+    pub suggested_quantity: i64,
+}
+
+/// The largest threshold whose suggested quantity (`4 × threshold`) fits an `int`.
+pub const MAX_REORDER_THRESHOLD: i32 = i32::MAX / REORDER_MULTIPLIER;
+
+/// The suggestion for one product, when its projected stock is at or below `threshold`.
+#[must_use]
+pub fn suggestion(product: Product, incoming: i64, threshold: i32) -> Option<ReorderSuggestionDto> {
+    let stock = i64::from(product.stock_quantity);
+    let projected = stock + incoming;
+    let threshold = i64::from(threshold);
+    (projected <= threshold).then(|| ReorderSuggestionDto {
+        product_id: product.id,
+        product_name: product.name,
+        category: product.category,
+        stock_quantity: stock,
+        incoming_quantity: incoming,
+        suggested_quantity: i64::from(REORDER_MULTIPLIER) * threshold - projected,
+    })
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -993,7 +1013,7 @@ pub async fn receive(
 /// threshold.
 ///
 /// # Errors
-/// 400 `{"error": ...}` for a threshold below 1; 503.
+/// 400 `{"error": ...}` for a threshold below 1 or above [`MAX_REORDER_THRESHOLD`]; 503.
 pub async fn reorder_suggestions(
     state: &AppState,
     threshold: i32,
@@ -1002,6 +1022,11 @@ pub async fn reorder_suggestions(
         return Err(ApiError::IllegalArgument(
             "lowStockThreshold must be at least 1".into(),
         ));
+    }
+    if threshold > MAX_REORDER_THRESHOLD {
+        return Err(ApiError::IllegalArgument(format!(
+            "lowStockThreshold must be at most {MAX_REORDER_THRESHOLD}"
+        )));
     }
     let incoming: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
         "SELECT l.product_id, sum(l.ordered_quantity - l.received_quantity)::bigint FROM purchase_order_lines l \
@@ -1018,17 +1043,8 @@ pub async fn reorder_suggestions(
         .await?
         .into_iter()
         .filter_map(|product| {
-            #[allow(clippy::cast_possible_truncation)] // Number.intValue() of the sum
-            let incoming = incoming.get(&product.id).copied().unwrap_or(0) as i32;
-            let projected = product.stock_quantity + incoming;
-            (projected <= threshold).then(|| ReorderSuggestionDto {
-                product_id: product.id,
-                product_name: product.name,
-                category: product.category,
-                stock_quantity: product.stock_quantity,
-                incoming_quantity: incoming,
-                suggested_quantity: REORDER_MULTIPLIER * threshold - projected,
-            })
+            let incoming = incoming.get(&product.id).copied().unwrap_or(0);
+            suggestion(product, incoming, threshold)
         })
         .collect();
     suggestions.sort_by_key(|s| (s.stock_quantity + s.incoming_quantity, s.product_id));
@@ -1046,6 +1062,28 @@ mod tests {
             fingerprint(&quantities),
             hex::encode(Sha256::digest(b"1:5,3:20"))
         );
+    }
+
+    #[test]
+    fn suggestions_do_not_overflow_at_the_limits() {
+        let product = |stock: i32| Product {
+            id: 1,
+            name: None,
+            category: None,
+            price: None,
+            stock_quantity: stock,
+        };
+        let top = suggestion(product(0), 0, MAX_REORDER_THRESHOLD).unwrap();
+        assert_eq!(top.suggested_quantity, 4 * i64::from(MAX_REORDER_THRESHOLD));
+        assert!(i32::try_from(top.suggested_quantity).is_ok());
+        let crowded = suggestion(
+            product(i32::MAX),
+            i64::from(i32::MAX),
+            MAX_REORDER_THRESHOLD,
+        );
+        assert!(crowded.is_none(), "projected stock above the threshold");
+        let low = suggestion(product(1), 2, 5).unwrap();
+        assert_eq!((low.incoming_quantity, low.suggested_quantity), (2, 17));
     }
 
     #[test]

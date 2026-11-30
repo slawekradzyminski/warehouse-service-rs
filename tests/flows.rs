@@ -722,6 +722,19 @@ async fn purchase_orders_book_receipts_in_the_ledger_once() {
         )
         .await;
     assert_eq!(suggestions.body[0]["productId"], 2);
+    let huge = app
+        .get(
+            "/api/v1/admin/inventory/reorder-suggestions?lowStockThreshold=2147483647",
+            &admin(),
+        )
+        .await;
+    assert_eq!(
+        (huge.status, huge.body),
+        (
+            400,
+            json!({"error": "lowStockThreshold must be at most 536870911"})
+        )
+    );
     let taken = app
         .post(
             "/api/v1/admin/suppliers",
