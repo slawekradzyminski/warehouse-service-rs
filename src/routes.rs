@@ -13,7 +13,9 @@ use axum::routing::{get, post, put};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::any::Any;
 use std::str::FromStr;
+use tower_http::catch_panic::CatchPanicLayer;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -191,6 +193,7 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             auth::security,
         ))
+        .layer(catch_panics())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             metrics::track,
@@ -198,6 +201,21 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(error::boot_error_pages))
         .layer(middleware::from_fn(correlate))
         .with_state(state)
+}
+
+/// A panicking handler answers the Spring Boot 500 page (filled in by the outer error-page
+/// layer) instead of dropping the connection; the panic hook has logged it already.
+fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send + 'static>) -> Response> {
+    CatchPanicLayer::custom(panic_response as fn(Box<dyn Any + Send + 'static>) -> Response)
+}
+
+#[allow(clippy::needless_pass_by_value)] // the signature `CatchPanicLayer::custom` calls
+fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
+    tracing::error!(
+        "Request failed: the handler panicked: {}",
+        crate::supervisor::panic_message(payload.as_ref())
+    );
+    error::boot_error(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn not_found() -> Response {
@@ -850,6 +868,42 @@ pub async fn api_docs(headers: HeaderMap) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_the_boot_500_page() {
+        let app = Router::new()
+            .route(
+                "/boom",
+                get(|| async { std::hint::black_box(None::<u8>).expect("a bug").to_string() }),
+            )
+            .route("/fine", get(|| async { "fine" }))
+            .layer(catch_panics())
+            .layer(middleware::from_fn(error::boot_error_pages));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let http = reqwest::Client::new();
+        let response = http
+            .get(format!("http://{address}/boom"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["status"], 500);
+        assert_eq!(body["error"], "Internal Server Error");
+        assert_eq!(body["path"], "/boom");
+        let fine = http
+            .get(format!("http://{address}/fine"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            fine.text().await.unwrap(),
+            "fine",
+            "the server keeps serving"
+        );
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();

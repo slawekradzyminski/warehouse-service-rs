@@ -23,6 +23,7 @@ async fn main() -> ExitCode {
         }
     };
     logging::init(config.ecs_logging);
+    logging::install_panic_hook();
     let tracer = telemetry::init(&config.tracing);
     if let Err(error) = db::migrate(&config.database).await {
         tracing::error!("Database migration failed: {error}");

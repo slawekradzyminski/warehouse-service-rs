@@ -108,6 +108,20 @@ where
 }
 
 /// Installs the console logger (`RUST_LOG` overrides the default `info` level).
+/// Logs every panic (message and location) through `tracing`, so it appears in the same log
+/// stream and format as everything else; handler and background-task panics are then turned
+/// into a 500 or a restart by their callers.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().map_or_else(
+            || "unknown location".to_owned(),
+            |l| format!("{}:{}:{}", l.file(), l.line(), l.column()),
+        );
+        let message = info.payload_as_str().unwrap_or("non-string panic payload");
+        tracing::error!("Panic at {location}: {message}");
+    }));
+}
+
 pub fn init(ecs: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new("info,sqlx=warn,fe2o3_amqp=warn,opentelemetry=warn")

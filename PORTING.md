@@ -274,6 +274,8 @@ relay or for the other consumers. Mapping of the JMS semantics:
 - Logs: human-readable lines with `[traceId,requestId]`; with
   `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs` one ECS JSON object per line with
   `requestId`, `traceId` and `spanId` fields.
+- Panics are logged through the same logger (`Panic at <file:line:col>: <message>`); a
+  panicking handler answers the Spring Boot 500 page instead of dropping the connection.
 - Tracing (`TRACING_ENABLED`, `TRACING_OTLP_ENDPOINT`,
   `TRACING_SAMPLING_PROBABILITY`): OTLP HTTP/protobuf, service name
   `warehouse-service`, parent-based ratio sampler; server spans
