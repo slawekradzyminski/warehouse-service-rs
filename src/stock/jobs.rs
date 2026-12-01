@@ -34,7 +34,7 @@ const ORDER_CANCELLATION: &str = "Order cancellation";
 /// A backend or database failure (the caller retries with backoff).
 #[expect(
     clippy::too_many_lines,
-    reason = "mirrors the Java ledger import step by step"
+    reason = "the ledger import reads best as one sequence of steps"
 )]
 pub async fn import_ledger(state: &AppState) -> ApiResult<usize> {
     if has_data(&mut *state.pool.acquire().await?).await? {

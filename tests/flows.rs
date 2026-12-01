@@ -1,7 +1,6 @@
-//! End-to-end flows against PostgreSQL and a fake backend: the intent of the Java service's
-//! flow tests (`WarehouseFlowTest`, `MultiWarehouseFlowTest`, `EventFeedFlowTest`,
-//! `TrackingFlowTest`, `ReturnFlowTest`, `PurchasingFlowTest`, `StockApiFlowTest`,
-//! `StockLedgerFlowTest`, `ConnectionPoolFlowTest`, `CorrelationFlowTest`).
+//! End-to-end flows against PostgreSQL and a fake backend: fulfilment across locations, the
+//! event feed, tracking, returns, purchasing, the stock API and ledger, the connection pool
+//! and correlation ids.
 
 mod common;
 
@@ -33,7 +32,7 @@ async fn release(app: &TestApp, order: i64) -> Value {
 }
 
 #[tokio::test]
-async fn security_chains_match_the_java_service() {
+async fn security_chains_separate_service_token_and_jwt() {
     let app = app!();
     let anonymous = app
         .call("GET", "/api/v1/warehouse/locations", None, None)
@@ -128,10 +127,7 @@ async fn a_token_signed_outside_the_crate_is_verified() {
     );
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one flow end to end, as in the Java flow test"
-)]
+#[expect(clippy::too_many_lines, reason = "one flow end to end")]
 #[tokio::test]
 async fn an_operator_drives_an_order_from_queue_to_delivery() {
     let app = app!();
@@ -783,10 +779,7 @@ async fn purchase_orders_book_receipts_in_the_ledger_once() {
     assert_eq!(taken.body["message"], "Supplier name already exists");
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one flow end to end, as in the Java flow test"
-)]
+#[expect(clippy::too_many_lines, reason = "one flow end to end")]
 #[tokio::test]
 async fn the_stock_api_reserves_confirms_releases_and_adjusts() {
     let app = app!();

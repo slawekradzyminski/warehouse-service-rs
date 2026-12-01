@@ -59,8 +59,8 @@ fn code(raw: &str) -> String {
     raw.trim().to_uppercase()
 }
 
-/// Categories per location and role for the location view; ordered like the SQL `ORDER BY
-/// location_code, category` of the Java repository.
+/// Categories per location and role for the location view, ordered by location code, then
+/// category.
 async fn stocking(
     conn: &mut PgConnection,
 ) -> ApiResult<HashMap<String, (Vec<String>, Vec<String>)>> {
@@ -248,7 +248,7 @@ fn checked_target(
 /// location that stocks all of its categories. Returns the parcel now holding the lines.
 ///
 /// # Errors
-/// 404/409 as listed in PORTING.md.
+/// 404/409 as listed in README.md.
 pub async fn reallocate(
     state: &AppState,
     id: i64,
@@ -310,7 +310,7 @@ pub async fn reallocate(
 /// A parcel left without lines is removed. Returns the receiving parcel.
 ///
 /// # Errors
-/// 404/409 as listed in PORTING.md.
+/// 404/409 as listed in README.md.
 pub async fn short_pick(
     state: &AppState,
     id: i64,

@@ -1,5 +1,6 @@
-//! API errors and their bodies, identical to the Java service's
-//! (`GlobalExceptionHandlerController`, `ErrorResponses` and Spring Boot's error page).
+//! API errors and their bodies. The shapes (`{"message"}`, `{"field": "message"}`,
+//! `{"error"}` and the `{"timestamp","status","error","path"}` error page) are part of the
+//! public contract; clients and the e2e suites assert on them.
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -8,37 +9,37 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::json::java_hash_code;
+use crate::json::string_hash;
 
 pub const BACKEND_UNAVAILABLE: &str = "Backend unavailable";
 pub const DATABASE_UNAVAILABLE: &str = "Database unavailable";
 
-/// Content type of the bodies written by the security filters (`ErrorResponses`).
+/// Content type of the bodies written by the security filters.
 pub const FILTER_JSON: &str = "application/json;charset=UTF-8";
 
 #[derive(Debug, Clone)]
 pub enum ApiError {
-    /// `CustomException`: `{"message": ...}`.
+    /// A business error: `{"message": ...}`.
     Message { status: StatusCode, message: String },
-    /// `StockException`: `{"message": ..., "productId": ...}` (`productId` omitted when absent).
+    /// A stock error: `{"message": ..., "productId": ...}` (`productId` omitted when absent).
     Stock {
         status: StatusCode,
         message: String,
         product_id: Option<i64>,
     },
-    /// Bean validation: `{"field": "message", ...}`.
+    /// Field validation: `{"field": "message", ...}`.
     Validation(Vec<(String, String)>),
-    /// `IllegalArgumentException`: `{"error": ...}`.
+    /// An invalid argument (bad path/query value, out-of-range parameter): `{"error": ...}`.
     IllegalArgument(String),
     /// The database cannot be reached: 503 `{"message":"Database unavailable"}`.
     DatabaseUnavailable(String),
-    /// A constraint violation (`DataIntegrityViolationException`): 500.
+    /// A constraint violation: 500.
     Integrity(String),
     /// Any other database failure: 500.
     Database(String),
-    /// A Spring Boot error page (`{"timestamp","status","error","path"}`) with this status.
+    /// The generic error page (`{"timestamp","status","error","path"}`) with this status.
     Boot(StatusCode),
-    /// An unexpected failure (a bug): 500 Spring Boot error page.
+    /// An unexpected failure (a bug): 500 error page.
     Internal(String),
 }
 
@@ -148,7 +149,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-/// "The database cannot be reached" (`DatabaseUnavailable` in the Java service): no pooled
+/// "The database cannot be reached": no pooled
 /// connection in time, an I/O or TLS failure, a closed pool, or an SQL state of class `08`.
 #[must_use]
 pub fn database_unreachable(error: &sqlx::Error) -> bool {
@@ -170,7 +171,7 @@ pub fn is_integrity_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db) if db.code().is_some_and(|code| code.starts_with("23")))
 }
 
-/// Marker extension: the boot-error middleware fills in the Spring Boot error body.
+/// Marker extension: the boot-error middleware fills in the error page body.
 #[derive(Debug, Clone, Copy)]
 pub struct BootErrorMarker;
 
@@ -188,7 +189,7 @@ pub fn filter_error(status: StatusCode, message: &str) -> Response {
     json_response(status, FILTER_JSON, &json!({ "message": message }))
 }
 
-/// A Spring Boot error page for `status`; the middleware adds timestamp and path.
+/// The error page for `status`; the middleware adds timestamp and path.
 #[must_use]
 pub fn boot_error(status: StatusCode) -> Response {
     let mut response = status.into_response();
@@ -216,7 +217,7 @@ impl IntoResponse for ApiError {
                 json_response(status, json, &Value::Object(body))
             }
             ApiError::Validation(errors) => {
-                json_response(StatusCode::BAD_REQUEST, json, &java_hash_map(errors))
+                json_response(StatusCode::BAD_REQUEST, json, &hash_ordered(errors))
             }
             ApiError::IllegalArgument(message) => {
                 json_response(StatusCode::BAD_REQUEST, json, &json!({ "error": message }))
@@ -238,10 +239,11 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// The entries in the iteration order of a `java.util.HashMap` with the default capacity,
-/// which is the order Jackson writes the validation map in. Later duplicates replace earlier
-/// values, as `put` does.
-fn java_hash_map(entries: Vec<(String, String)>) -> Value {
+/// The validation entries in a stable, hash-based order: entries are grouped by bucket of a
+/// power-of-two table (16 slots, doubled past a 0.75 load factor) keyed by [`string_hash`],
+/// and keep insertion order within a bucket. Clients and tests see this field order, so it
+/// stays fixed. A later duplicate key replaces the earlier value.
+fn hash_ordered(entries: Vec<(String, String)>) -> Value {
     let mut unique: Vec<(String, String)> = Vec::new();
     for (key, value) in entries {
         match unique.iter_mut().find(|(existing, _)| *existing == key) {
@@ -256,9 +258,9 @@ fn java_hash_map(entries: Vec<(String, String)>) -> Value {
     let bucket = |key: &str| {
         #[expect(
             clippy::cast_sign_loss,
-            reason = "Java's hash is reinterpreted bit for bit"
+            reason = "the signed hash is reinterpreted bit for bit"
         )]
-        let hash = java_hash_code(key) as u32;
+        let hash = string_hash(key) as u32;
         (hash ^ (hash >> 16)) & (capacity - 1)
     };
     // Stable sort: entries of one bucket keep their insertion order.
@@ -271,7 +273,7 @@ fn java_hash_map(entries: Vec<(String, String)>) -> Value {
     )
 }
 
-/// Replaces the body of marked responses with Spring Boot's error page:
+/// Replaces the body of marked responses with the error page:
 /// `{"timestamp":"...","status":404,"error":"Not Found","path":"/..."}`.
 pub async fn boot_error_pages(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_owned();
@@ -303,10 +305,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validation_maps_follow_java_hash_map_order() {
-        // Key orders printed by the JDK's HashMap.keySet() for the same puts.
+    fn validation_maps_follow_the_hash_order() {
+        // Reference orders, recorded once and fixed since.
         let keys = |entries: &[&str]| -> Vec<String> {
-            let body = java_hash_map(
+            let body = hash_ordered(
                 entries
                     .iter()
                     .map(|key| ((*key).to_owned(), String::new()))
@@ -522,7 +524,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn errors_answer_the_java_bodies() {
+    async fn errors_answer_the_documented_bodies() {
         let json = Some("application/json".to_owned());
         assert_eq!(
             body_of(ApiError::conflict("Taken").into_response()).await,
@@ -580,7 +582,7 @@ mod tests {
             body_of(error.into_response()).await.2,
             r#"{"name":"second","email":"bad"}"#
         );
-        assert_eq!(java_hash_map(Vec::new()), serde_json::json!({}));
+        assert_eq!(hash_ordered(Vec::new()), serde_json::json!({}));
     }
 
     #[test]
@@ -588,7 +590,7 @@ mod tests {
         let entries: Vec<(String, String)> = (0..40)
             .map(|index| (format!("lines[{index}].quantity"), index.to_string()))
             .collect();
-        let body = java_hash_map(entries);
+        let body = hash_ordered(entries);
         let map = body.as_object().unwrap();
         assert_eq!(map.len(), 40);
         assert_eq!(map["lines[39].quantity"], "39");

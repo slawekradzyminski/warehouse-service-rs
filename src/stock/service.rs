@@ -410,10 +410,10 @@ async fn lock_reservation(conn: &mut PgConnection, id: Uuid) -> ApiResult<Option
 /// the stored reservation.
 ///
 /// # Errors
-/// 400/404/409/503 as listed in PORTING.md.
+/// 400/404/409/503 as listed in README.md.
 #[expect(
     clippy::too_many_lines,
-    reason = "mirrors the Java service's reserve method: validate, lock, persist in one transaction"
+    reason = "validate, lock and persist in one transaction"
 )]
 pub async fn reserve(state: &AppState, request: &ReserveRequest) -> ApiResult<ReservationDto> {
     state.readiness.require()?;
@@ -744,10 +744,10 @@ pub async fn confirm_unconfirmed(state: &AppState, id: Uuid, order_id: i64) -> A
     finish(tx, result).await
 }
 
-/// Admin adjustment with the rules and messages of the backend's former `InventoryService`.
+/// Admin adjustment.
 ///
 /// # Errors
-/// 400/404/409/503 as listed in PORTING.md.
+/// 400/404/409/503 as listed in README.md.
 pub async fn adjust(
     state: &AppState,
     request: &AdjustmentRequest,
@@ -873,7 +873,7 @@ pub async fn delete_item(state: &AppState, product_id: i64) -> ApiResult<()> {
                 .execute(&mut *tx)
                 .await?;
             if statement.starts_with("DELETE FROM stock_reservation_lines") {
-                // Reservations left without lines (tombstones included), as the Java query does.
+                // Reservations left without lines (tombstones included).
                 sqlx::query(
                     "DELETE FROM stock_reservations r WHERE NOT EXISTS \
                      (SELECT 1 FROM stock_reservation_lines l WHERE l.reservation_id = r.reservation_id)",

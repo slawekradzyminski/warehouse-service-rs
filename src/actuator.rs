@@ -1,4 +1,4 @@
-//! Spring Boot Actuator's endpoints as the stack uses them: health (with the liveness and
+//! The `/actuator` endpoints the stack uses: health (with the liveness and
 //! readiness groups), Prometheus metrics, info and the discovery page, plus `/v3/api-docs`.
 
 use std::time::Duration;
@@ -15,6 +15,7 @@ use crate::notifications;
 use crate::routes;
 use crate::stock::jobs;
 
+/// The actuator media type, kept for clients that negotiate on it.
 const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
 
 fn actuator(status: StatusCode, body: &Value) -> Response {
@@ -124,8 +125,7 @@ async fn prometheus(State(state): State<AppState>) -> Response {
     response
 }
 
-/// Exposed or not, the Java service answers 404 here: Spring Boot 4 leaves the info endpoint
-/// without contributors, so it is not available.
+/// Exposed or not, the info endpoint has no contributors and answers 404; clients rely on it.
 async fn info(_principal: crate::auth::Principal) -> Response {
     crate::error::boot_error(StatusCode::NOT_FOUND)
 }

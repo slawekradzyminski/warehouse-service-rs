@@ -1,7 +1,7 @@
 //! The enums shared by the database rows, the API and the backend client.
 //!
 //! Every enum is stored as its upper-case name in a `varchar` column and written to JSON the
-//! same way, exactly like the Java enums (`@Enumerated(EnumType.STRING)` and Jackson).
+//! same way; existing rows and clients depend on these names.
 
 use std::fmt;
 use std::str::FromStr;

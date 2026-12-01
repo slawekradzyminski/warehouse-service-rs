@@ -150,8 +150,8 @@ pub async fn insert(
     .await?)
 }
 
-/// Writes every mutable column, increments `version` and sets `updated_at`, as a JPA flush of a
-/// dirty entity does; the row is updated in place.
+/// Writes every mutable column, increments `version` (optimistic locking) and sets
+/// `updated_at`; the row is updated in place.
 pub async fn save(
     conn: &mut PgConnection,
     shipment: &mut Shipment,

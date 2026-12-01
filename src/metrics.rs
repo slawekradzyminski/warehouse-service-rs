@@ -1,5 +1,6 @@
-//! `/actuator/prometheus`: the outbox and ledger meters plus Spring's HTTP server timer, in the
-//! Prometheus text format Micrometer writes.
+//! `/actuator/prometheus`: the outbox and ledger meters plus the HTTP server timer, in the
+//! Prometheus text format. Metric names, labels and help texts are what the stack's dashboards
+//! and alerts query, so they stay as they are.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -48,7 +49,7 @@ impl Default for Metrics {
     }
 }
 
-/// Micrometer prints every value as a Java double (`0.0`, `3.0`, `0.25`).
+/// Every value is printed as a double with at least one fraction digit (`0.0`, `3.0`, `0.25`).
 fn double(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{value:.1}")
@@ -234,7 +235,7 @@ pub async fn track(State(state): State<AppState>, request: Request, next: Next) 
         .get::<Route>()
         .map(|route| route.0.clone());
     let uri = match matched {
-        // Spring's health groups and components share one pattern.
+        // Health groups and components share one pattern.
         Some(path) if path.starts_with("/actuator/health/") => "/actuator/health/**".to_owned(),
         Some(path) => path,
         None if status == 404 => "/**".to_owned(),
@@ -261,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn values_print_like_java_doubles() {
+    fn values_print_as_doubles() {
         assert_eq!(double(0.0), "0.0");
         assert_eq!(double(3.0), "3.0");
         assert_eq!(double(0.25), "0.25");

@@ -1,5 +1,5 @@
-//! Request binding with Spring MVC's observable rules: unreadable JSON, a wrong type, a bad
-//! path or query parameter or a missing required body answer Spring Boot's 400 error page,
+//! Request binding: unreadable JSON, a wrong type, a bad
+//! path or query parameter or a missing required body answer the 400 error page,
 //! an unsupported `Content-Type` its 415 page.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::{ApiError, ApiResult};
 
-/// The request body as JSON, or `None` when there is none (`@RequestBody(required = false)`).
+/// The request body as JSON, or `None` when there is none (an optional body).
 pub struct OptionalJson<T>(pub Option<T>);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for OptionalJson<T> {
@@ -91,7 +91,7 @@ impl<S: Send + Sync> FromRequestParts<S> for QueryParams {
 }
 
 impl QueryParams {
-    /// The trimmed value, `None` when missing or empty (Spring then uses the default).
+    /// The trimmed value, `None` when missing or empty (the caller then uses the default).
     #[must_use]
     pub fn text(&self, name: &str) -> Option<&str> {
         self.0
@@ -103,7 +103,7 @@ impl QueryParams {
     /// An `int` parameter with a default.
     ///
     /// # Errors
-    /// 400 (Spring Boot error page) when the value is not an `int`.
+    /// 400 (error page) when the value is not a 32-bit integer.
     pub fn int(&self, name: &str, default: i32) -> ApiResult<i32> {
         match self.text(name) {
             None => Ok(default),
@@ -122,8 +122,8 @@ impl QueryParams {
         text.parse().map_err(|_| number_format(text))
     }
 
-    /// An optional enum parameter (`Enum.valueOf`, case-sensitive); `class` is the Java enum's
-    /// fully qualified name, which Spring's error message names.
+    /// An optional enum parameter (case-sensitive); `class` is the qualified type name that the
+    /// documented error message carries.
     ///
     /// # Errors
     /// 400 `{"error":"No enum constant <class>.<value>"}` when the value names no constant.
@@ -142,8 +142,7 @@ impl QueryParams {
     }
 }
 
-/// A conversion failure of a path or query value: Spring's `TypeMismatchException` wraps the
-/// JDK's `IllegalArgumentException`, which the Java handler answers as `{"error": message}`.
+/// A conversion failure of a path or query value: 400 `{"error": message}`.
 fn number_format(text: &str) -> ApiError {
     ApiError::IllegalArgument(format!("For input string: \"{text}\""))
 }
@@ -165,7 +164,7 @@ pub fn uuid(text: &str) -> ApiResult<uuid::Uuid> {
         .map_err(|_| ApiError::IllegalArgument(format!("Invalid UUID string: {text}")))
 }
 
-/// `page`/`size` clamped like the Java controllers: page at least 0, size 1..=100.
+/// `page`/`size` clamped: page at least 0, size 1..=100.
 #[must_use]
 pub fn clamp_page(page: i32, size: i32) -> (i64, i64) {
     (i64::from(page.max(0)), i64::from(size.clamp(1, 100)))
@@ -225,7 +224,7 @@ pub mod rules {
         }
     }
 
-    /// `@Size(max)` on a string (counted in UTF-16 code units, like Java).
+    /// A maximum string length (counted in UTF-16 code units).
     pub fn max_len(
         errors: &mut Errors,
         field: &str,
@@ -238,7 +237,7 @@ pub mod rules {
         }
     }
 
-    /// Hibernate Validator's default messages for the bare annotations on the stock DTOs.
+    /// Default messages of the stock DTOs' field rules.
     pub const MUST_NOT_BE_NULL: &str = "must not be null";
     pub const MUST_NOT_BE_BLANK: &str = "must not be blank";
     pub const MUST_NOT_BE_EMPTY: &str = "must not be empty";
@@ -345,7 +344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn numbers_use_the_default_or_fail_like_spring() {
+    async fn numbers_use_the_default_or_fail_with_400() {
         let query = params("/x?page=2&size=&bad=1.5&big=2147483648&id=9&neg=-3").await;
         assert_eq!(query.int("page", 0).unwrap(), 2);
         assert_eq!(query.int("size", 20).unwrap(), 20);
@@ -369,7 +368,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enum_parameters_name_the_java_class_when_unknown() {
+    async fn enum_parameters_name_the_type_when_unknown() {
         use crate::domain::ShipmentStatus;
         let query = params("/x?status=PICKED&lower=picked").await;
         assert_eq!(
@@ -393,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn path_variables_report_the_jdk_messages() {
+    fn path_variables_report_for_input_string_messages() {
         assert_eq!(long("42").unwrap(), 42);
         assert_eq!(long("-1").unwrap(), -1);
         for text in ["", "abc", "1.0", " 1", "9223372036854775808"] {
@@ -474,7 +473,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn optional_bodies_follow_spring_mvc() {
+    async fn optional_bodies_are_empty_or_json() {
         let json = Some("application/json");
         assert_eq!(optional(None, "").await.unwrap(), None);
         assert_eq!(optional(json, "").await.unwrap(), None);

@@ -694,7 +694,7 @@ mod tests {
     use axum::http::StatusCode;
 
     #[test]
-    fn failures_are_classified_like_the_java_service() {
+    fn failures_are_classified_as_poison_or_infrastructure() {
         assert_eq!(
             classify(&ApiError::IllegalArgument("x".into())),
             FailureKind::Poison

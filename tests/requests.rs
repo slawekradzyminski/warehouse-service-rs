@@ -48,7 +48,7 @@ fn keys(body: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn bodies_are_bound_like_spring_mvc() {
+async fn malformed_bodies_answer_the_400_error_page() {
     let app = app!();
     let path = "/api/v1/warehouse/shipments";
     for (content_type, body, status) in [
@@ -61,7 +61,7 @@ async fn bodies_are_bound_like_spring_mvc() {
     ] {
         let (actual, reply) = raw(&app, path, content_type, body).await;
         assert_eq!(actual, status, "{content_type:?} {body:?}: {reply}");
-        assert_eq!(reply["status"], status, "a Spring Boot error page");
+        assert_eq!(reply["status"], status, "the error page");
         assert_eq!(reply["path"], path);
         assert!(reply["timestamp"].is_string());
     }
@@ -276,7 +276,7 @@ async fn unknown_records_answer_404_with_their_message() {
 }
 
 #[tokio::test]
-async fn multi_field_errors_are_one_object_in_java_hash_map_order() {
+async fn multi_field_errors_are_one_object_in_hash_order() {
     let app = app!();
     let supplier = app
         .post("/api/v1/admin/suppliers", &admin(), json!({}))

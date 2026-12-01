@@ -1,7 +1,7 @@
 //! Fields that may be missing **or `null`**.
 //!
-//! `#[serde(default)]` only covers a missing field. Jackson writes unset fields as an explicit
-//! `null` and reads `null` into a primitive as its default, so the backend's snapshots may
+//! `#[serde(default)]` only covers a missing field. The backend writes unset fields as an
+//! explicit `null`, and a `null` number means its default, so the backend's snapshots may
 //! carry `"items": null` or `"quantity": null`. Use these helpers with
 //! `#[serde(default, deserialize_with = "...")]`: `default` handles the missing field, the
 //! function handles `null`.

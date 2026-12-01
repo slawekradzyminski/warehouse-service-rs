@@ -1,7 +1,7 @@
 //! Correlation ids (`X-Request-Id`, W3C `traceparent`) and, with tracing on, the
 //! OpenTelemetry span of the current unit of work.
 //!
-//! The ids live in a task-local [`Scope`], the Rust counterpart of the Java service's MDC: the
+//! The ids live in a task-local [`Scope`], a per-task diagnostic context: the
 //! log formatter reads it, outbound backend calls copy it into headers, and the outboxes store
 //! it with their rows. With tracing off every id is generated or taken over from the caller as
 //! described in `CorrelationContext`; with tracing on the trace and span ids are those of the

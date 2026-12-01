@@ -1,5 +1,5 @@
-//! Rust port of `warehouse-service`: shipments, returns (RMA), suppliers, purchase orders and
-//! the stock ledger of the Awesome Testing stack. See `PORTING.md` for the contract.
+//! `warehouse-service`: shipments, returns (RMA), suppliers, purchase orders and the stock
+//! ledger of the Awesome Testing stack. See `README.md` for the contract.
 
 pub mod actuator;
 pub mod auth;
@@ -121,8 +121,8 @@ impl AppState {
 }
 
 /// Runs `job` every `interval` after an initial delay of one interval (a fixed delay between
-/// the end of one run and the start of the next, like `@Scheduled(fixedDelay)`). A run that
-/// panics is logged and the schedule goes on, as a failed `@Scheduled` run does.
+/// the end of one run and the start of the next). A run that panics is logged and the
+/// schedule goes on.
 fn every<F, Fut>(
     state: &AppState,
     name: &'static str,
