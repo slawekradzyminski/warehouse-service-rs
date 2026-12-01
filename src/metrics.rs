@@ -285,4 +285,64 @@ mod tests {
         assert!(body.contains("\nstock_reservations_reaped_total 1.0\n"));
         assert!(body.contains("uri=\"/actuator/health\"} 1\n"));
     }
+
+    #[test]
+    fn more_doubles() {
+        assert_eq!(double(-2.0), "-2.0");
+        assert_eq!(double(1.5), "1.5");
+        assert_eq!(double(1_700_000_000.0), "1700000000.0");
+    }
+
+    #[test]
+    fn repeated_requests_accumulate_count_sum_and_max_per_route_and_status() {
+        let metrics = Metrics::default();
+        let uri = "/api/v1/warehouse/shipments/{id}";
+        metrics.record("GET", uri.into(), 200, Duration::from_millis(250));
+        metrics.record("GET", uri.into(), 200, Duration::from_millis(500));
+        metrics.record("GET", uri.into(), 404, Duration::from_millis(1));
+        metrics.record("POST", "/**".into(), 503, Duration::from_millis(1));
+        let body = metrics.render(0.0, 0.0);
+        let labels = |method: &str, outcome: &str, status: u16, uri: &str| {
+            format!(
+                "error=\"none\",exception=\"none\",method=\"{method}\",outcome=\"{outcome}\",status=\"{status}\",uri=\"{uri}\""
+            )
+        };
+        let ok = labels("GET", "SUCCESS", 200, uri);
+        assert!(body.contains(&format!("http_server_requests_seconds_count{{{ok}}} 2\n")));
+        assert!(body.contains(&format!("http_server_requests_seconds_sum{{{ok}}} 0.75\n")));
+        assert!(body.contains(&format!("http_server_requests_seconds_max{{{ok}}} 0.5\n")));
+        let missing = labels("GET", "CLIENT_ERROR", 404, uri);
+        assert!(body.contains(&format!(
+            "http_server_requests_seconds_count{{{missing}}} 1\n"
+        )));
+        let down = labels("POST", "SERVER_ERROR", 503, "/**");
+        assert!(body.contains(&format!("http_server_requests_seconds_count{{{down}}} 1\n")));
+        assert!(body.contains("# TYPE http_server_requests_seconds summary\n"));
+    }
+
+    #[test]
+    fn a_scrape_without_requests_has_no_http_timer() {
+        let body = Metrics::default().render(0.0, 3.0);
+        assert!(!body.contains("http_server_requests_seconds"));
+        assert!(body.contains("\nstock_outbox_pending 3.0\n"));
+        assert!(body.contains("# TYPE warehouse_outbox_failed_total counter\n"));
+        assert!(body.starts_with("# HELP process_start_time_seconds "));
+    }
+
+    #[test]
+    fn every_standard_method_has_its_own_label() {
+        for method in [
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::TRACE,
+            Method::CONNECT,
+        ] {
+            assert_eq!(method_label(&method), method.as_str());
+        }
+    }
 }

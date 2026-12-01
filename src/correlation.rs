@@ -481,4 +481,56 @@ mod tests {
         assert_eq!(seen, Some(ids));
         assert!(current_ids().is_none());
     }
+
+    #[test]
+    fn feed_event_ids_keep_a_valid_trace_id() {
+        let ids = Ids::from_ids(Some("req-1"), Some("0af7651916cd43dd8448eb211c80319c"));
+        assert_eq!(ids.request_id, "req-1");
+        assert_eq!(ids.trace_id, "0af7651916cd43dd8448eb211c80319c");
+        assert!(ids.sampled);
+        let replaced = Ids::from_ids(Some("bad id"), Some("short"));
+        assert_ne!(replaced.request_id, "bad id");
+        assert!(valid_trace_id(Some(&replaced.trace_id)).is_some());
+        let generated = Ids::from_ids(None, None);
+        assert!(valid_span_id(Some(&generated.span_id)).is_some());
+    }
+
+    #[test]
+    fn trace_flags_are_two_lower_hex_digits() {
+        let with = |flags: &str| {
+            Traceparent::parse(Some(&format!(
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-{flags}"
+            )))
+        };
+        assert!(with("ff").unwrap().sampled);
+        assert!(!with("02").unwrap().sampled);
+        assert!(with("03").unwrap().sampled);
+        assert!(with("0A").is_none());
+        assert!(with("1").is_none());
+        assert!(with("001").is_none());
+        assert!(with("zz").is_none());
+        assert!(Traceparent::parse(None).is_none());
+        assert!(
+            Traceparent::parse(Some(
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-extra"
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn id_validators_check_length_alphabet_and_zero() {
+        assert_eq!(valid_request_id(None), None);
+        assert_eq!(
+            valid_request_id(Some("a.b_c-D9")).as_deref(),
+            Some("a.b_c-D9")
+        );
+        assert_eq!(valid_request_id(Some("a/b")), None);
+        assert_eq!(valid_trace_id(Some(&"a".repeat(31))), None);
+        assert_eq!(valid_trace_id(Some(&"g".repeat(32))), None);
+        assert_eq!(valid_span_id(Some(&"a".repeat(17))), None);
+        assert_eq!(valid_span_id(Some(&"0".repeat(16))), None);
+        assert!(valid_span_id(Some("0000000000000001")).is_some());
+        assert!(uuid::Uuid::parse_str(&new_request_id()).is_ok());
+    }
 }

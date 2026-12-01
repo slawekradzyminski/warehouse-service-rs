@@ -381,4 +381,68 @@ mod tests {
         };
         assert!(admin.require_warehouse().is_ok() && admin.require_admin().is_ok());
     }
+
+    #[test]
+    fn roles_are_deduplicated_and_the_prefix_is_case_sensitive() {
+        let claim =
+            json!(["ROLE_ADMIN", {"authority": "ROLE_ADMIN"}, "role_admin", "ROLE_", null, 7]);
+        assert_eq!(roles(Some(&claim)), ["ROLE_ADMIN", "ROLE_"]);
+        assert_eq!(roles(Some(&json!([]))), Vec::<String>::new());
+        assert_eq!(
+            roles(Some(&json!({"authority": "ROLE_ADMIN"}))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn warehouse_operators_pass_the_warehouse_check_only() {
+        let operator = Principal {
+            username: "warehouse".into(),
+            roles: vec![ROLE_WAREHOUSE.into()],
+        };
+        assert!(operator.require_warehouse().is_ok());
+        let error = operator.require_admin().unwrap_err();
+        assert!(error.is_status(StatusCode::FORBIDDEN));
+        assert_eq!(error.message(), "Access denied");
+        assert!(operator.require_any(&[]).is_err());
+        let nobody = Principal {
+            username: "x".into(),
+            roles: Vec::new(),
+        };
+        assert!(nobody.require_any(&[ROLE_ADMIN]).is_err());
+    }
+
+    #[test]
+    fn more_public_paths() {
+        assert!(is_public(&Method::DELETE, "/v3/api-docs"));
+        assert!(is_public(&Method::GET, "/v3/api-docs.yaml"));
+        assert!(is_public(&Method::POST, "/actuator/prometheus"));
+        assert!(is_public(&Method::GET, "/api/v1/tracking/"));
+        assert!(!is_public(&Method::HEAD, "/api/v1/tracking/1234567890"));
+        assert!(!is_public(&Method::GET, "/actuator/healthz"));
+        assert!(!is_public(&Method::GET, "/actuator/prometheus/x"));
+        assert!(!is_public(&Method::GET, "/v3/api-docsx"));
+        assert!(!is_public(&Method::GET, "/api/v1/tracking"));
+        assert!(is_stock_api("/internal/v1/stock"));
+        assert!(!is_stock_api("/internal/v1"));
+    }
+
+    #[test]
+    fn a_blank_service_token_disables_the_stock_api() {
+        let blank = ServiceToken::new(Some("   "));
+        assert_eq!(
+            blank.check(Some("Bearer    ")).unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        let token = ServiceToken::new(Some("secret"));
+        assert!(token.check(Some("Bearer secret ")).is_some(), "no trimming");
+        assert!(token.check(Some("Bearer  secret")).is_some());
+    }
+
+    #[test]
+    fn digests_compare_equal_only_when_identical() {
+        assert!(constant_time_eq(&digest("a"), &digest("a")));
+        assert!(!constant_time_eq(&digest("a"), &digest("b")));
+        assert!(!constant_time_eq(&digest(""), &digest(" ")));
+    }
 }

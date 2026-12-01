@@ -810,4 +810,110 @@ mod tests {
             Err(ApiError::IllegalArgument(_))
         ));
     }
+
+    #[test]
+    fn stock_errors_validation_and_boot_pages_are_classified_too() {
+        let stock = |status| ApiError::Stock {
+            status,
+            message: String::new(),
+            product_id: Some(1),
+        };
+        assert_eq!(classify(&stock(StatusCode::CONFLICT)), FailureKind::Poison);
+        assert_eq!(
+            classify(&stock(StatusCode::SERVICE_UNAVAILABLE)),
+            FailureKind::Infrastructure
+        );
+        assert_eq!(
+            classify(&ApiError::validation("a", "b")),
+            FailureKind::Unexpected
+        );
+        assert_eq!(
+            classify(&ApiError::Boot(StatusCode::BAD_REQUEST)),
+            FailureKind::Unexpected
+        );
+        assert_eq!(
+            classify(&ApiError::new(StatusCode::MOVED_PERMANENTLY, "x")),
+            FailureKind::Unexpected
+        );
+    }
+
+    #[test]
+    fn order_ids_in_the_data_are_truncated_and_non_numbers_rejected() {
+        let event = |data: &str| -> FeedEvent {
+            serde_json::from_str(&format!(
+                r#"{{"id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","data":{data}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(order_id(&event(r#"{"orderId":5.9}"#)).unwrap(), 5);
+        let error = order_id(&event(r#"{"orderId":"5"}"#)).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Event 7c9e6679-7425-40de-944b-e07fc1f90ae7 has no orderId"
+        );
+        let top_level: FeedEvent =
+            serde_json::from_str(r#"{"orderId":3,"data":{"orderId":4}}"#).unwrap();
+        assert_eq!(order_id(&top_level).unwrap(), 3, "the event's own id wins");
+    }
+
+    #[test]
+    fn messages_need_an_id_and_a_type_and_keep_their_ids_without_a_valid_parent() {
+        let id = r#""id":"7c9e6679-7425-40de-944b-e07fc1f90ae7""#;
+        assert!(
+            parse_message(&format!("{{{id}}}"), None)
+                .unwrap_err()
+                .message()
+                .contains("no id or type")
+        );
+        assert!(parse_message(r#"{"type":"order.cancelled"}"#, None).is_err());
+        let error = parse_message("[]", None).unwrap_err();
+        assert!(matches!(&error, ApiError::IllegalArgument(_)));
+        assert!(
+            error
+                .message()
+                .starts_with("Event message is not a feed event")
+        );
+        let event = parse_message(
+            &format!(r#"{{{id},"type":"x","traceId":"t","spanId":"s"}}"#),
+            Some("not-a-traceparent"),
+        )
+        .unwrap();
+        assert_eq!(
+            (event.trace_id.as_deref(), event.span_id.as_deref()),
+            (Some("t"), Some("s"))
+        );
+        assert_eq!(event.kind(), "x");
+    }
+
+    #[test]
+    fn message_bodies_are_read_from_strings_binaries_and_data_sections() {
+        use fe2o3_amqp::types::messaging::{AmqpValue as Section, Batch, Data};
+        let text = Body::Value(Section(AmqpValue::String("{}".into())));
+        assert_eq!(body_text(&text).as_deref(), Some("{}"));
+        let binary = Body::Value(Section(AmqpValue::Binary(b"{\"a\":1}".to_vec().into())));
+        assert_eq!(body_text(&binary).as_deref(), Some("{\"a\":1}"));
+        let data = Body::Data(Batch::new(vec![
+            Data(b"{\"a\":".to_vec().into()),
+            Data(b"1}".to_vec().into()),
+        ]));
+        assert_eq!(body_text(&data).as_deref(), Some("{\"a\":1}"));
+        let invalid = Body::Data(Batch::new(vec![Data(vec![0xff, 0xfe].into())]));
+        assert_eq!(body_text(&invalid), None);
+        let number = Body::Value(Section(AmqpValue::Int(1)));
+        assert_eq!(body_text(&number), None);
+        assert_eq!(body_text(&Body::Empty), None);
+    }
+
+    #[test]
+    fn span_attributes_name_the_event() {
+        let event: FeedEvent = serde_json::from_str(r#"{"sequence":3}"#).unwrap();
+        let attributes: Vec<String> = attributes(&event)
+            .iter()
+            .map(|kv| format!("{}={}", kv.key, kv.value))
+            .collect();
+        assert_eq!(
+            attributes,
+            ["event.id=null", "event.type=null", "event.sequence=3"]
+        );
+    }
 }

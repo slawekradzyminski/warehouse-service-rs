@@ -637,4 +637,116 @@ mod tests {
         assert!(event.data.is_empty());
         assert!(serde_json::from_str::<FeedEvent>(r#"{"occurredAt":"yesterday"}"#).is_err());
     }
+
+    #[test]
+    fn redirects_and_other_non_client_statuses_mean_backend_unavailable() {
+        for status in [301, 304, 200] {
+            let error = error_from_response(StatusCode::from_u16(status).unwrap(), b"");
+            assert!(error.is_status(StatusCode::SERVICE_UNAVAILABLE), "{status}");
+        }
+        let throttled = error_from_response(StatusCode::TOO_MANY_REQUESTS, b"");
+        assert!(throttled.is_status(StatusCode::TOO_MANY_REQUESTS));
+        assert_eq!(throttled.message(), "Too Many Requests");
+        let unicode = error_from_response(
+            StatusCode::CONFLICT,
+            r#"{"message":"Zamówienie anulowane"}"#.as_bytes(),
+        );
+        assert_eq!(unicode.message(), "Zamówienie anulowane");
+        let nested = error_from_response(StatusCode::CONFLICT, br#"{"error":{"message":"x"}}"#);
+        assert_eq!(nested.message(), "Conflict");
+    }
+
+    #[test]
+    fn pages_products_and_exports_read_nulls_as_defaults() {
+        let page: Page<Product> = serde_json::from_str(
+            r#"{"content":[{"id":1,"name":null,"stockQuantity":null,"price":19.90}],
+                "pageNumber":null,"pageSize":20,"totalElements":null,"totalPages":1}"#,
+        )
+        .unwrap();
+        assert_eq!(page.page_number, 0);
+        assert_eq!(page.total_elements, 0);
+        assert_eq!(page.content[0].stock_quantity, 0);
+        assert_eq!(page.content[0].price.unwrap().to_string(), "19.90");
+        let empty: Page<Product> = serde_json::from_str("{}").unwrap();
+        assert!(empty.content.is_empty());
+        let export: InventoryExportPage = serde_json::from_str(
+            r#"{"items":[{"productId":1,"quantity":5,"movements":[
+                {"id":9,"type":"INITIAL_STOCK","delta":5,"quantityAfter":5,"createdAt":"2026-11-01T09:15:30.123456"}
+            ]}],"nextAfterProductId":null}"#,
+        )
+        .unwrap();
+        let movement = &export.items[0].movements[0];
+        assert_eq!(movement.kind, InventoryMovementType::InitialStock);
+        assert_eq!(movement.actor, None);
+        assert_eq!(export.next_after_product_id, None);
+        assert!(
+            serde_json::from_str::<ExportedMovement>(
+                r#"{"type":"STOLEN","createdAt":"2026-11-01T09:15:30"}"#
+            )
+            .is_err()
+        );
+        let levels: StockLevelsResponse = serde_json::from_str(r#"{"applied":null}"#).unwrap();
+        assert_eq!((levels.applied, levels.ignored), (0, 0));
+    }
+
+    #[test]
+    fn feed_events_default_their_names_and_convert_instants_to_utc() {
+        let bare: FeedEvent = serde_json::from_str("{}").unwrap();
+        assert_eq!(bare.kind(), "null");
+        assert_eq!(bare.id_text(), "null");
+        assert_eq!(bare.sequence, 0);
+        let offset: FeedEvent =
+            serde_json::from_str(r#"{"occurredAt":"2026-11-15T12:00:00+02:00"}"#).unwrap();
+        assert_eq!(
+            offset.occurred_at.unwrap().to_rfc3339(),
+            "2026-11-15T10:00:00+00:00"
+        );
+        let page: EventFeedPage =
+            serde_json::from_str(r#"{"events":null,"hasMore":null}"#).unwrap();
+        assert!(page.events.is_empty() && !page.has_more && page.next_cursor == 0);
+    }
+
+    #[test]
+    fn requests_to_the_backend_serialise_in_camel_case_with_exact_amounts() {
+        let request_id = Uuid::parse_str("7c9e6679-7425-40de-944b-e07fc1f90ae7").unwrap();
+        let refund = OrderRefundRequest {
+            request_id,
+            amount: "12.50".parse().unwrap(),
+            reference: "return-5".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&refund).unwrap(),
+            r#"{"requestId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","amount":12.50,"reference":"return-5"}"#
+        );
+        let notification = NotificationRequest {
+            request_id,
+            username: "client".into(),
+            template: NotificationTemplate::OrderShipped,
+            properties: BTreeMap::from([("orderId".to_owned(), "7".to_owned())]),
+        };
+        assert_eq!(
+            serde_json::to_value(&notification).unwrap(),
+            serde_json::json!({"requestId": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "username": "client",
+                "template": "ORDER_SHIPPED", "properties": {"orderId": "7"}})
+        );
+        let level = StockLevel {
+            product_id: 1,
+            quantity: 2,
+            ledger_version: 3,
+        };
+        assert_eq!(
+            serde_json::to_string(&level).unwrap(),
+            r#"{"productId":1,"quantity":2,"ledgerVersion":3}"#
+        );
+    }
+
+    #[test]
+    fn order_usernames_default_to_empty_and_ids_are_joined_with_commas() {
+        let order: Order = serde_json::from_str(r#"{"id":1}"#).unwrap();
+        assert_eq!(order.username(), "");
+        assert_eq!(join(&[1, 22, 333]), "1,22,333");
+        assert_eq!(join(&[]), "");
+        let keys: JwkSet = serde_json::from_str(r#"{"keys":null}"#).unwrap();
+        assert!(keys.keys.is_empty());
+    }
 }
