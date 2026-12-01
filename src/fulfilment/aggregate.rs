@@ -189,4 +189,48 @@ mod tests {
             assert_eq!(mirrored, Some(F::Delivered));
         }
     }
+
+    #[test]
+    fn the_aggregate_ignores_parcel_order() {
+        let statuses = [S::Delivered, S::AwaitingPick, S::Shipped, S::Cancelled];
+        let mut reversed = statuses;
+        reversed.reverse();
+        assert_eq!(aggregate(&statuses), F::Picked);
+        assert_eq!(aggregate(&reversed), F::Picked);
+        assert_eq!(aggregate(&[S::Delivered]), F::Delivered);
+        assert_eq!(aggregate(&[S::Cancelled]), F::Cancelled);
+        assert_eq!(aggregate(&[S::Picked, S::Cancelled]), F::Picked);
+    }
+
+    #[test]
+    fn a_fresh_order_walks_every_step_to_delivered() {
+        assert_eq!(
+            steps(None, F::Delivered),
+            [
+                F::AwaitingPick,
+                F::Picked,
+                F::Packed,
+                F::Shipped,
+                F::Delivered
+            ]
+        );
+        assert_eq!(steps(None, F::None), Vec::new());
+        assert_eq!(
+            steps(Some(F::None), F::Picked),
+            [F::AwaitingPick, F::Picked]
+        );
+        assert_eq!(steps(Some(F::Delivered), F::Delivered), Vec::new());
+        assert_eq!(target(None, F::Delivered), F::Delivered);
+        assert_eq!(target(Some(F::Delivered), F::AwaitingPick), F::Delivered);
+        assert_eq!(target(Some(F::Cancelled), F::Cancelled), F::Cancelled);
+    }
+
+    #[test]
+    fn cancelled_ranks_below_every_forward_state() {
+        assert_eq!(rank(F::Cancelled), -1);
+        assert_eq!(rank(F::None), 0);
+        assert_eq!(rank(F::Delivered), 5);
+        assert_eq!(max(F::Cancelled, F::None), F::None);
+        assert_eq!(max(F::Picked, F::Picked), F::Picked);
+    }
 }

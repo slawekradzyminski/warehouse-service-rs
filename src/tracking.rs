@@ -663,4 +663,102 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_city_is_reachable_and_the_choice_is_stable() {
+        let mut seen: Vec<&str> = (0..60).map(|n| city(&n.to_string())).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), CITIES.len());
+        assert_eq!(city("1234567890"), city("1234567890"));
+        // "".hashCode() = 0.
+        assert_eq!(city(""), "Warsaw");
+    }
+
+    #[test]
+    fn the_most_negative_hash_neither_panics_nor_fails_the_first_attempt() {
+        // "polygenelubricants".hashCode() is Integer.MIN_VALUE: floorMod(.., 6) = 4 and
+        // Math.abs(MIN_VALUE) % 5 = -3.
+        assert_eq!(city("polygenelubricants"), "Poznan");
+        assert!(!fails_first_attempt("polygenelubricants"));
+        // "".hashCode() = 0 and 0 % 5 == 0.
+        assert!(fails_first_attempt(""));
+    }
+
+    #[test]
+    fn the_route_continues_from_any_point_of_its_history() {
+        assert_eq!(next(&[], true), Some(LabelCreated));
+        assert_eq!(next(&[LabelCreated, InTransit], false), Some(InTransit));
+        assert_eq!(
+            next(&[LabelCreated, InTransit, InTransit], false),
+            Some(OutForDelivery)
+        );
+        assert_eq!(next(&[DeliveryFailed], false), Some(OutForDelivery));
+        assert_eq!(
+            next(&[OutForDelivery, DeliveryFailed, OutForDelivery], true),
+            Some(Delivered),
+            "only the first attempt fails"
+        );
+        assert_eq!(next(&[Delivered], true), None);
+        assert_eq!(remaining_steps(&[], true), 7);
+        assert_eq!(
+            remaining_steps(&[LabelCreated, InTransit, InTransit, OutForDelivery], true),
+            3
+        );
+        assert_eq!(remaining_steps(&[Delivered], true), 0);
+    }
+
+    #[test]
+    fn every_scan_has_a_location_and_a_description() {
+        let number = "1234567890";
+        let history = [LabelCreated, InTransit, InTransit, OutForDelivery];
+        let (location, description) = scan_text(Carrier::Dpd, number, LabelCreated, &[]);
+        assert_eq!(location, "Awesome Testing Warehouse, Krakow");
+        assert_eq!(
+            description,
+            "Shipping label created; the parcel is waiting for DPD pickup"
+        );
+        assert_eq!(
+            scan_text(Carrier::Ups, number, OutForDelivery, &history[..3]),
+            (
+                "UPS depot, Krakow".to_owned(),
+                "Out for delivery with the courier".to_owned()
+            )
+        );
+        let failed = scan_text(Carrier::Ups, number, DeliveryFailed, &history);
+        assert_eq!(failed.0, "Krakow");
+        assert!(failed.1.starts_with("Delivery attempt failed"));
+        let again = scan_text(
+            Carrier::Ups,
+            number,
+            OutForDelivery,
+            &[OutForDelivery, DeliveryFailed],
+        );
+        assert_eq!(again.1, "Out for delivery again (second attempt)");
+        assert_eq!(
+            scan_text(Carrier::Dhl, number, Delivered, &history).1,
+            "Delivered to the recipient"
+        );
+        assert_eq!(
+            scan_text(Carrier::Inpost, number, InTransit, &[LabelCreated]).0,
+            "InPost Sorting Centre, Pruszkow"
+        );
+    }
+
+    #[test]
+    fn carriers_have_names_hubs_and_transit_days() {
+        let table: Vec<_> = Carrier::ALL
+            .iter()
+            .map(|c| (name(*c), hub(*c), transit_days(*c)))
+            .collect();
+        assert_eq!(
+            table,
+            [
+                ("InPost", "InPost Sorting Centre, Pruszkow", 1),
+                ("DPD", "DPD Hub, Strykow", 2),
+                ("DHL", "DHL Hub, Leipzig", 2),
+                ("UPS", "UPS Air Hub, Cologne", 3),
+            ]
+        );
+    }
 }

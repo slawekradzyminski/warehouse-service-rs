@@ -336,4 +336,291 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
     }
+
+    use std::borrow::Cow;
+
+    /// A database error with just an SQL state.
+    #[derive(Debug)]
+    struct SqlState(&'static str);
+
+    impl std::fmt::Display for SqlState {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "sql state {}", self.0)
+        }
+    }
+
+    impl std::error::Error for SqlState {}
+
+    impl sqlx::error::DatabaseError for SqlState {
+        fn message(&self) -> &'static str {
+            "failed"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn sql_state(code: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(SqlState(code)))
+    }
+
+    #[test]
+    fn unreachable_databases_are_recognised_by_kind_and_sql_state_class() {
+        for error in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::WorkerCrashed,
+            sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+            sqlx::Error::Protocol("unexpected end of stream".into()),
+            sql_state("08006"),
+            sql_state("08001"),
+        ] {
+            assert!(database_unreachable(&error), "{error}");
+            assert!(matches!(
+                ApiError::from(error),
+                ApiError::DatabaseUnavailable(_)
+            ));
+        }
+        for error in [
+            sqlx::Error::RowNotFound,
+            sqlx::Error::Protocol(String::new()),
+            sql_state("23505"),
+            sql_state("42P01"),
+        ] {
+            assert!(!database_unreachable(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn constraint_violations_are_integrity_errors_and_the_rest_database_errors() {
+        assert!(is_integrity_violation(&sql_state("23505")));
+        assert!(is_integrity_violation(&sql_state("23503")));
+        assert!(!is_integrity_violation(&sql_state("40001")));
+        assert!(!is_integrity_violation(&sqlx::Error::RowNotFound));
+        assert!(matches!(
+            ApiError::from(sql_state("23505")),
+            ApiError::Integrity(_)
+        ));
+        assert!(matches!(
+            ApiError::from(sql_state("40001")),
+            ApiError::Database(_)
+        ));
+        assert!(matches!(
+            ApiError::from(sqlx::Error::RowNotFound),
+            ApiError::Database(_)
+        ));
+    }
+
+    #[test]
+    fn every_variant_has_a_status_and_a_message() {
+        let cases = [
+            (ApiError::not_found("gone"), StatusCode::NOT_FOUND, "gone"),
+            (ApiError::bad_request("bad"), StatusCode::BAD_REQUEST, "bad"),
+            (
+                ApiError::Stock {
+                    status: StatusCode::CONFLICT,
+                    message: "short".into(),
+                    product_id: Some(1),
+                },
+                StatusCode::CONFLICT,
+                "short",
+            ),
+            (
+                ApiError::Validation(vec![("a".into(), "x".into()), ("b".into(), "y".into())]),
+                StatusCode::BAD_REQUEST,
+                "a: x, b: y",
+            ),
+            (
+                ApiError::DatabaseUnavailable("pool timed out".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                DATABASE_UNAVAILABLE,
+            ),
+            (
+                ApiError::Integrity("dup".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dup",
+            ),
+            (
+                ApiError::Database("boom".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "boom",
+            ),
+            (
+                ApiError::Internal("bug".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "bug",
+            ),
+            (
+                ApiError::Boot(StatusCode::NOT_FOUND),
+                StatusCode::NOT_FOUND,
+                "Not Found",
+            ),
+            (
+                ApiError::Boot(StatusCode::from_u16(599).unwrap()),
+                StatusCode::from_u16(599).unwrap(),
+                "Error",
+            ),
+        ];
+        for (error, status, message) in cases {
+            assert_eq!(error.status(), status, "{error:?}");
+            assert_eq!(error.message(), message, "{error:?}");
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn is_status_only_matches_custom_and_stock_errors() {
+        assert!(ApiError::not_found("x").is_status(StatusCode::NOT_FOUND));
+        assert!(!ApiError::not_found("x").is_status(StatusCode::CONFLICT));
+        assert!(
+            ApiError::Stock {
+                status: StatusCode::CONFLICT,
+                message: String::new(),
+                product_id: None
+            }
+            .is_status(StatusCode::CONFLICT)
+        );
+        assert!(!ApiError::Boot(StatusCode::NOT_FOUND).is_status(StatusCode::NOT_FOUND));
+        assert!(!ApiError::validation("a", "b").is_status(StatusCode::BAD_REQUEST));
+        assert!(
+            !ApiError::DatabaseUnavailable(String::new())
+                .is_status(StatusCode::SERVICE_UNAVAILABLE)
+        );
+    }
+
+    async fn body_of(response: Response) -> (StatusCode, Option<String>, String) {
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            content_type,
+            String::from_utf8(bytes.to_vec()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn errors_answer_the_java_bodies() {
+        let json = Some("application/json".to_owned());
+        assert_eq!(
+            body_of(ApiError::conflict("Taken").into_response()).await,
+            (
+                StatusCode::CONFLICT,
+                json.clone(),
+                r#"{"message":"Taken"}"#.into()
+            )
+        );
+        let stock = ApiError::Stock {
+            status: StatusCode::CONFLICT,
+            message: "Insufficient stock".into(),
+            product_id: Some(42),
+        };
+        assert_eq!(
+            body_of(stock.into_response()).await.2,
+            r#"{"message":"Insufficient stock","productId":42}"#
+        );
+        let without_product = ApiError::Stock {
+            status: StatusCode::NOT_FOUND,
+            message: "Product not found".into(),
+            product_id: None,
+        };
+        assert_eq!(
+            body_of(without_product.into_response()).await.2,
+            r#"{"message":"Product not found"}"#
+        );
+        assert_eq!(
+            body_of(ApiError::IllegalArgument("For input string: \"x\"".into()).into_response())
+                .await,
+            (
+                StatusCode::BAD_REQUEST,
+                json.clone(),
+                r#"{"error":"For input string: \"x\""}"#.into()
+            )
+        );
+        assert_eq!(
+            body_of(ApiError::DatabaseUnavailable("refused".into()).into_response()).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json,
+                r#"{"message":"Database unavailable"}"#.into()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn validation_errors_keep_the_last_message_per_field() {
+        let error = ApiError::Validation(vec![
+            ("name".into(), "first".into()),
+            ("email".into(), "bad".into()),
+            ("name".into(), "second".into()),
+        ]);
+        assert_eq!(
+            body_of(error.into_response()).await.2,
+            r#"{"name":"second","email":"bad"}"#
+        );
+        assert_eq!(java_hash_map(Vec::new()), serde_json::json!({}));
+    }
+
+    #[test]
+    fn validation_maps_past_the_resize_threshold_keep_every_field() {
+        let entries: Vec<(String, String)> = (0..40)
+            .map(|index| (format!("lines[{index}].quantity"), index.to_string()))
+            .collect();
+        let body = java_hash_map(entries);
+        let map = body.as_object().unwrap();
+        assert_eq!(map.len(), 40);
+        assert_eq!(map["lines[39].quantity"], "39");
+    }
+
+    #[tokio::test]
+    async fn internal_failures_and_boot_errors_are_marked_for_the_error_page() {
+        for error in [
+            ApiError::Internal("bug".into()),
+            ApiError::Database("x".into()),
+            ApiError::Integrity("dup".into()),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(response.extensions().get::<BootErrorMarker>().is_some());
+        }
+        let response = ApiError::Boot(StatusCode::UNSUPPORTED_MEDIA_TYPE).into_response();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(response.extensions().get::<BootErrorMarker>().is_some());
+        let plain = ApiError::not_found("x").into_response();
+        assert!(plain.extensions().get::<BootErrorMarker>().is_none());
+    }
+
+    #[tokio::test]
+    async fn filter_errors_use_the_utf8_json_content_type() {
+        assert_eq!(
+            body_of(filter_error(StatusCode::UNAUTHORIZED, "Unauthorized")).await,
+            (
+                StatusCode::UNAUTHORIZED,
+                Some(FILTER_JSON.to_owned()),
+                r#"{"message":"Unauthorized"}"#.into()
+            )
+        );
+    }
 }

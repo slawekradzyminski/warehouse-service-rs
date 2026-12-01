@@ -346,4 +346,46 @@ mod tests {
         assert_eq!(checksum("a\nb\n"), checksum("a\r\nb"));
         assert_eq!(checksum("\u{feff}a\nb"), checksum("a\nb"));
     }
+
+    #[test]
+    fn every_migration_has_a_description_and_a_distinct_checksum() {
+        let mut checksums: Vec<i32> = MIGRATIONS.iter().map(Migration::checksum).collect();
+        checksums.sort_unstable();
+        checksums.dedup();
+        assert_eq!(checksums.len(), MIGRATIONS.len());
+        for migration in MIGRATIONS {
+            assert!(!migration.description().is_empty(), "{}", migration.script);
+            assert!(!migration.description().contains('_'));
+        }
+    }
+
+    #[test]
+    fn checksums_ignore_line_break_styles_but_not_content() {
+        assert_eq!(checksum(""), 0);
+        assert_eq!(checksum("\n"), 0);
+        assert_eq!(checksum("a\rb"), checksum("a\nb"));
+        assert_eq!(checksum("a"), checksum("a\n"));
+        assert_eq!(checksum("ab"), checksum("a\nb"), "breaks are not hashed");
+        assert_ne!(checksum("a b"), checksum("a\nb"));
+        assert_ne!(checksum("SELECT 1;"), checksum("SELECT 2;"));
+        assert_eq!(checksum("\u{feff}"), 0);
+    }
+
+    #[test]
+    fn connection_options_use_the_warehouse_schema() {
+        let config = DatabaseConfig {
+            host: "db".into(),
+            port: 6543,
+            database: "shop".into(),
+            username: "app".into(),
+            password: crate::config::Secret::new("secret"),
+            max_connections: 3,
+        };
+        let options = connect_options(&config);
+        assert_eq!(options.get_host(), "db");
+        assert_eq!(options.get_port(), 6543);
+        assert_eq!(options.get_database(), Some("shop"));
+        assert_eq!(options.get_username(), "app");
+        assert_eq!(options.get_options(), Some("-c search_path=warehouse"));
+    }
 }

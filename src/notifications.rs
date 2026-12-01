@@ -270,4 +270,50 @@ mod tests {
         assert_eq!(message.properties["carrier"], "DHL");
         assert_eq!(message.properties["trackingNumber"], "1234567890");
     }
+
+    #[test]
+    fn backoff_handles_out_of_range_attempts() {
+        assert_eq!(backoff(-5), Duration::from_secs(30));
+        assert_eq!(backoff(3), Duration::from_mins(2));
+        assert_eq!(backoff(MAX_ATTEMPTS), MAX_BACKOFF);
+        assert_eq!(backoff(i32::MAX), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn missing_carrier_details_are_sent_as_the_text_null() {
+        let message = carrier_update(
+            "client",
+            NotificationTemplate::ShipmentDeliveryFailed,
+            7,
+            None,
+            None,
+        );
+        assert_eq!(message.username, "client");
+        assert_eq!(
+            message.template,
+            NotificationTemplate::ShipmentDeliveryFailed
+        );
+        assert_eq!(
+            message.properties,
+            BTreeMap::from([
+                ("carrier".to_owned(), "null".to_owned()),
+                ("orderId".to_owned(), "7".to_owned()),
+                ("trackingNumber".to_owned(), "null".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn delivery_messages_carry_only_the_order() {
+        let message = delivered("client", 42);
+        assert_eq!(message.template, NotificationTemplate::OrderDelivered);
+        assert_eq!(
+            message.properties,
+            BTreeMap::from([("orderId".to_owned(), "42".to_owned())])
+        );
+        assert_eq!(
+            serde_json::to_string(&message.properties).unwrap(),
+            r#"{"orderId":"42"}"#
+        );
+    }
 }

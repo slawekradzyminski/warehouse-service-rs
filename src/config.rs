@@ -509,4 +509,226 @@ mod tests {
         let error = Config::from_vars(&vars(&[("EVENTS_TRANSPORT", "kafka")])).unwrap_err();
         assert!(error.contains("'feed' or 'broker'"));
     }
+
+    #[test]
+    fn simple_durations_cover_every_unit() {
+        assert_eq!(parse_duration("10ns"), Some(Duration::from_nanos(10)));
+        assert_eq!(parse_duration("10us"), Some(Duration::from_micros(10)));
+        assert_eq!(parse_duration("10MS"), Some(Duration::from_millis(10)));
+        assert_eq!(parse_duration("2m"), Some(Duration::from_mins(2)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_hours(1)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_hours(24)));
+        assert_eq!(parse_duration("0"), Some(Duration::ZERO));
+        assert_eq!(parse_duration("  5s  "), Some(Duration::from_secs(5)));
+        for invalid in ["", "   ", "5 s", "1.5s", "-5s", "s", "5w", "10sec"] {
+            assert_eq!(parse_duration(invalid), None, "{invalid:?}");
+        }
+        assert_eq!(
+            parse_duration(&format!("{}d", u64::MAX)),
+            None,
+            "overflow is rejected"
+        );
+    }
+
+    #[test]
+    fn iso_durations_combine_days_hours_minutes_and_seconds() {
+        assert_eq!(parse_duration("PT1H30M"), Some(Duration::from_mins(90)));
+        assert_eq!(
+            parse_duration("PT1M30.5S"),
+            Some(Duration::from_millis(90_500))
+        );
+        assert_eq!(parse_duration("P1DT1H"), Some(Duration::from_hours(25)));
+        assert_eq!(parse_duration("+PT5S"), Some(Duration::from_secs(5)));
+        assert_eq!(parse_duration("PT0S"), Some(Duration::ZERO));
+        for invalid in [
+            "-PT5S", "PT-5S", "PT5X", "PTS", "PT1S1M", "P1W", "P1", "PTNaNS",
+        ] {
+            assert_eq!(parse_duration(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "possible bug: an out-of-range ISO duration panics in Duration::from_secs_f64 instead of failing start-up with a message"]
+    fn huge_iso_durations_are_rejected_without_panicking() {
+        assert_eq!(parse_duration("PT1e30S"), None);
+        assert_eq!(parse_duration("P999999999999999D"), None);
+    }
+
+    #[test]
+    #[ignore = "possible bug: a bare 'P' parses as a zero duration although 'PT' is rejected"]
+    fn a_bare_p_is_not_a_duration() {
+        assert_eq!(parse_duration("P"), None);
+    }
+
+    #[test]
+    fn booleans_accept_spring_spellings() {
+        for text in ["true", "TRUE", " on ", "yes", "1"] {
+            assert_eq!(parse_bool(text), Some(true), "{text:?}");
+        }
+        for text in ["false", "Off", "no", "0"] {
+            assert_eq!(parse_bool(text), Some(false), "{text:?}");
+        }
+        for text in ["", "maybe", "2", "y"] {
+            assert_eq!(parse_bool(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn jdbc_urls_default_the_port_and_database() {
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://db/shop").unwrap(),
+            ("db".to_owned(), 5432, "shop".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://db:6543").unwrap(),
+            ("db".to_owned(), 6543, "postgres".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://a:1,b:2/shop?ssl=true").unwrap(),
+            ("a".to_owned(), 1, "shop".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://[::1]:5433/shop").unwrap(),
+            ("::1".to_owned(), 5433, "shop".to_owned())
+        );
+        assert_eq!(
+            parse_jdbc_url("jdbc:postgresql://[::1]/shop").unwrap(),
+            ("::1".to_owned(), 5432, "shop".to_owned())
+        );
+        assert!(
+            parse_jdbc_url("jdbc:mysql://db/shop")
+                .unwrap_err()
+                .contains("Unsupported datasource URL")
+        );
+        assert!(
+            parse_jdbc_url("jdbc:postgresql://db:port/shop")
+                .unwrap_err()
+                .contains("Invalid port")
+        );
+        assert!(
+            parse_jdbc_url("jdbc:postgresql://[::1/shop")
+                .unwrap_err()
+                .contains("Invalid host")
+        );
+        assert!(parse_jdbc_url("jdbc:postgresql://db:70000/shop").is_err());
+    }
+
+    #[test]
+    fn broker_urls_ignore_the_scheme_and_options() {
+        assert_eq!(
+            parse_broker_url("tcp://activemq:61617?ha=true").unwrap(),
+            ("activemq".to_owned(), 61617)
+        );
+        assert_eq!(
+            parse_broker_url(" activemq ").unwrap(),
+            ("activemq".to_owned(), 61616)
+        );
+        assert_eq!(
+            parse_broker_url("tcp://[::1]:1").unwrap(),
+            ("::1".to_owned(), 1)
+        );
+        assert!(parse_broker_url("tcp://activemq:x").is_err());
+    }
+
+    #[test]
+    fn tokens_are_trimmed_to_absent_or_rejected_when_blank() {
+        let config = Config::from_vars(&vars(&[("BACKEND_SERVICE_TOKEN", "  ")])).unwrap();
+        assert!(config.backend_service_token.is_none());
+        let error = Config::from_vars(&vars(&[("WAREHOUSE_SERVICE_TOKEN", " ")])).unwrap_err();
+        assert_eq!(error, "warehouse.service-token must be configured");
+        let error = Config::from_vars(&vars(&[
+            ("SPRING_PROFILES_ACTIVE", "docker"),
+            ("WAREHOUSE_SERVICE_TOKEN", "a"),
+        ]))
+        .unwrap_err();
+        assert!(error.contains("BACKEND_SERVICE_TOKEN"));
+    }
+
+    #[test]
+    fn values_are_normalised() {
+        let config = Config::from_vars(&vars(&[
+            ("EVENTS_TRANSPORT", " BROKER "),
+            ("EVENTS_BROKER_CONCURRENCY", "0"),
+            ("BACKEND_BASE_URL", "http://backend:4001//"),
+            (
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                " health , info ,",
+            ),
+            ("LOGGING_STRUCTURED_FORMAT_CONSOLE", " ECS "),
+            ("SERVER_PORT", " 8080 "),
+            ("TRACING_SAMPLING_PROBABILITY", "0.25"),
+        ]))
+        .unwrap();
+        assert_eq!(config.transport, Transport::Broker);
+        assert_eq!(config.broker.concurrency, 1, "at least one consumer");
+        assert_eq!(config.backend_base_url, "http://backend:4001");
+        assert_eq!(config.exposure, ["health", "info"]);
+        assert!(config.exposes("info") && !config.exposes("prometheus"));
+        assert!(config.ecs_logging);
+        assert_eq!(config.port, 8080);
+        assert!((config.tracing.probability - 0.25).abs() < f64::EPSILON);
+        let everything =
+            Config::from_vars(&vars(&[("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "*")]))
+                .unwrap();
+        assert!(everything.exposes("anything"));
+    }
+
+    #[test]
+    fn invalid_values_name_the_variable() {
+        for (name, value) in [
+            ("SERVER_PORT", "abc"),
+            ("SERVER_PORT", "70000"),
+            ("WAREHOUSE_EVENTS_ENABLED", "maybe"),
+            ("WAREHOUSE_EVENTS_POLL_INTERVAL", "soon"),
+            ("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", "-1"),
+            ("TRACING_SAMPLING_PROBABILITY", "high"),
+        ] {
+            let error = Config::from_vars(&vars(&[(name, value)])).unwrap_err();
+            assert!(error.starts_with(name), "{name}={value}: {error}");
+            assert!(error.contains(value), "{error}");
+        }
+        assert!(
+            Config::from_vars(&vars(&[("SPRING_DATASOURCE_URL", "postgres://db")]))
+                .unwrap_err()
+                .contains("Unsupported datasource URL")
+        );
+    }
+
+    #[test]
+    fn the_local_profile_seeds_demo_data_unless_switched_off() {
+        let local = Config::from_vars(&vars(&[("SPRING_PROFILES_ACTIVE", " local ")])).unwrap();
+        assert!(local.seed_demo_data);
+        assert_eq!(local.carrier_step_interval, Duration::from_secs(30));
+        assert_eq!(local.backend_base_url, "http://localhost:4001");
+        let off = Config::from_vars(&vars(&[
+            ("SPRING_PROFILES_ACTIVE", "demo"),
+            ("WAREHOUSE_SEED_DEMO_DATA", "false"),
+        ]))
+        .unwrap();
+        assert!(!off.seed_demo_data);
+        let unknown =
+            Config::from_vars(&vars(&[("SPRING_PROFILES_ACTIVE", "demonstration")])).unwrap();
+        assert!(!unknown.seed_demo_data, "profiles match whole names");
+    }
+
+    #[test]
+    fn the_remaining_defaults() {
+        let config = Config::from_vars(&vars(&[])).unwrap();
+        assert_eq!(config.database.port, 5432);
+        assert_eq!(config.database.username, "postgres");
+        assert_eq!(config.database.max_connections, 3);
+        assert_eq!(config.backend_connect_timeout, Duration::from_secs(2));
+        assert_eq!(config.backend_read_timeout, Duration::from_secs(10));
+        assert_eq!(config.poll_interval, Duration::from_secs(5));
+        assert_eq!(
+            (config.broker.host.as_str(), config.broker.port),
+            ("activemq", 61616)
+        );
+        assert_eq!(config.broker.address, "awesome.commerce.events");
+        assert_eq!(config.reconcile_interval, Duration::from_mins(10));
+        assert_eq!(config.reservation_confirm_timeout, Duration::from_mins(2));
+        assert!(config.events_enabled && config.reaper_enabled && !config.tracing.enabled);
+        assert!(!config.ecs_logging);
+        assert_eq!(format!("{:?}", Secret::new("x")), "\"[REDACTED]\"");
+    }
 }

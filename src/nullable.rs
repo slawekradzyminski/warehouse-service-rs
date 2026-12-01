@@ -46,4 +46,33 @@ mod tests {
         );
         assert!(serde_json::from_str::<Snapshot>(r#"{"items":"x"}"#).is_err());
     }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Flags {
+        #[serde(default, deserialize_with = "super::or_default")]
+        active: bool,
+        #[serde(default, deserialize_with = "super::or_default")]
+        labels: std::collections::BTreeMap<String, String>,
+        #[serde(default, deserialize_with = "super::or_default")]
+        name: String,
+    }
+
+    #[test]
+    fn null_becomes_false_an_empty_map_or_an_empty_string() {
+        let flags: Flags =
+            serde_json::from_str(r#"{"active":null,"labels":null,"name":null}"#).unwrap();
+        assert_eq!(
+            flags,
+            Flags {
+                active: false,
+                labels: std::collections::BTreeMap::new(),
+                name: String::new(),
+            }
+        );
+        let set: Flags =
+            serde_json::from_str(r#"{"active":true,"labels":{"a":"b"},"name":"x"}"#).unwrap();
+        assert!(set.active);
+        assert_eq!(set.labels["a"], "b");
+        assert!(serde_json::from_str::<Flags>(r#"{"active":"yes"}"#).is_err());
+    }
 }

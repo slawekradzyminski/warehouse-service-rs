@@ -849,4 +849,273 @@ mod tests {
             "0.67"
         );
     }
+
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Ok(_) => Vec::new(),
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("not a validation error: {other:?}"),
+        }
+    }
+
+    fn pair(field: &str, message: &str) -> (String, String) {
+        (field.to_owned(), message.to_owned())
+    }
+
+    fn create(body: &str) -> ApiResult<()> {
+        serde_json::from_str::<CreateReturnRequest>(body)
+            .unwrap()
+            .validate()
+    }
+
+    #[test]
+    fn a_return_needs_a_reason_and_items() {
+        assert!(
+            create(r#"{"reason":"DAMAGED","comment":null,"items":[{"productId":1,"quantity":1}]}"#)
+                .is_ok()
+        );
+        assert_eq!(
+            errors(create("{}")),
+            [
+                pair("reason", "Reason is required"),
+                pair("items", "At least one item is required")
+            ]
+        );
+        assert_eq!(
+            errors(create(r#"{"reason":"WRONG_ITEM","items":[]}"#)),
+            [pair("items", "At least one item is required")]
+        );
+        assert!(
+            serde_json::from_str::<CreateReturnRequest>(r#"{"reason":"BROKEN"}"#).is_err(),
+            "an unknown reason is unreadable"
+        );
+    }
+
+    #[test]
+    fn return_items_are_checked_and_null_items_skipped() {
+        assert_eq!(
+            errors(create(
+                r#"{"reason":"DAMAGED","items":[null,{},{"productId":1,"quantity":0},{"productId":2,"quantity":1}]}"#
+            )),
+            [
+                pair("items[1].productId", "Product ID is required"),
+                pair("items[1].quantity", "Quantity is required"),
+                pair("items[2].quantity", "Quantity must be at least 1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_may_have_1000_characters() {
+        let comment = |length: usize| {
+            format!(
+                r#"{{"reason":"DAMAGED","comment":"{}","items":[{{"productId":1,"quantity":1}}]}}"#,
+                "ü".repeat(length)
+            )
+        };
+        assert!(create(&comment(1000)).is_ok());
+        assert_eq!(
+            errors(create(&comment(1001))),
+            [pair("comment", "Comment cannot exceed 1000 characters")]
+        );
+    }
+
+    #[test]
+    fn receipts_need_a_condition_per_item() {
+        let receive = |body: &str| {
+            serde_json::from_str::<ReceiveReturnRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert!(receive(r#"{"items":[{"productId":1,"condition":"RESELLABLE"}]}"#).is_ok());
+        assert_eq!(
+            errors(receive("{}")),
+            [pair("items", "Item conditions are required")]
+        );
+        assert_eq!(
+            errors(receive(r#"{"items":[]}"#)),
+            [pair("items", "Item conditions are required")]
+        );
+        assert_eq!(
+            errors(receive(r#"{"items":[null,{}]}"#)),
+            [
+                pair("items[1].productId", "Product ID is required"),
+                pair("items[1].condition", "Condition is required"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejections_need_a_note_of_at_most_500_characters() {
+        let reject = |note: Option<&str>| {
+            RejectReturnRequest {
+                note: note.map(str::to_owned),
+            }
+            .validate()
+        };
+        assert_eq!(reject(Some("Worn")).unwrap(), "Worn");
+        assert_eq!(reject(Some(" Worn ")).unwrap(), " Worn ", "kept as sent");
+        for blank in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                errors(reject(blank)),
+                [pair("note", "A note is required when rejecting a return")]
+            );
+        }
+        assert!(reject(Some(&"n".repeat(500))).is_ok());
+        assert_eq!(
+            errors(reject(Some(&"n".repeat(501)))),
+            [pair("note", "Note cannot exceed 500 characters")]
+        );
+    }
+
+    #[test]
+    fn scale2_rounds_half_away_from_zero_and_always_keeps_two_decimals() {
+        for (input, expected) in [
+            ("2", "2.00"),
+            ("1.234", "1.23"),
+            ("1.235", "1.24"),
+            ("1.2349999", "1.23"),
+            ("-1.005", "-1.01"),
+            ("0", "0.00"),
+            ("0.005", "0.01"),
+            ("0.004", "0.00"),
+        ] {
+            assert_eq!(scale2(d(input)).to_string(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn refunds_ignore_a_missing_or_non_positive_subtotal() {
+        assert_eq!(
+            proportional_refund(d("10"), d("5"), Some(d("-1"))).to_string(),
+            "10.00"
+        );
+        assert_eq!(
+            proportional_refund(d("10"), d("0"), Some(d("20"))).to_string(),
+            "0.00",
+            "a fully discounted order refunds nothing"
+        );
+        assert_eq!(
+            proportional_refund(d("10"), d("20"), Some(d("20"))).to_string(),
+            "10.00"
+        );
+        assert_eq!(
+            proportional_refund(d("0"), d("20"), Some(d("20"))).to_string(),
+            "0.00"
+        );
+    }
+
+    fn at(text: &str) -> NaiveDateTime {
+        crate::json::parse_local_date_time(text).unwrap()
+    }
+
+    fn row(status: ReturnStatus) -> ReturnRow {
+        ReturnRow {
+            id: 5,
+            order_id: 7,
+            order_total_amount: d("90.00"),
+            order_subtotal_amount: Some(d("100.00")),
+            username: "client".into(),
+            status,
+            reason: ReturnReason::Damaged,
+            customer_comment: Some("Cracked".into()),
+            resolution_note: None,
+            refund_amount: None,
+            version: 0,
+            created_at: at("2026-11-10T12:00:00"),
+            updated_at: at("2026-11-10T12:00:00.5"),
+            approved_at: None,
+            rejected_at: None,
+            received_at: None,
+            refunded_at: None,
+        }
+    }
+
+    fn item(product_id: i64, quantity: i32, unit_price: &str) -> ItemRow {
+        ItemRow {
+            id: product_id * 10,
+            return_id: 5,
+            product_id,
+            product_name: format!("P{product_id}"),
+            quantity,
+            unit_price: d(unit_price),
+            item_condition: None,
+        }
+    }
+
+    #[test]
+    fn transitions_require_the_expected_status() {
+        assert!(
+            require(
+                &row(ReturnStatus::Requested),
+                "approve",
+                ReturnStatus::Requested
+            )
+            .is_ok()
+        );
+        let error = require(
+            &row(ReturnStatus::Refunded),
+            "approve",
+            ReturnStatus::Requested,
+        )
+        .unwrap_err();
+        assert!(error.is_status(axum::http::StatusCode::CONFLICT));
+        assert_eq!(
+            error.message(),
+            "Cannot approve a return in status REFUNDED"
+        );
+        assert_eq!(not_found().message(), "Return not found");
+    }
+
+    #[test]
+    fn views_estimate_the_refund_from_the_items_and_the_paid_share() {
+        let entity = Return {
+            row: row(ReturnStatus::Requested),
+            items: vec![item(1, 2, "10.00"), item(2, 1, "5.55")],
+        };
+        // (2 × 10.00 + 5.55) × 90 / 100 = 22.995, rounded half up.
+        assert_eq!(
+            estimated_refund(&entity.row, &entity.items).to_string(),
+            "23.00"
+        );
+        let body = serde_json::to_value(dto(&entity)).unwrap();
+        assert_eq!(body["estimatedRefund"].to_string(), "23.00");
+        assert!(body["refundAmount"].is_null());
+        assert_eq!(body["status"], "REQUESTED");
+        assert_eq!(body["reason"], "DAMAGED");
+        assert_eq!(body["comment"], "Cracked");
+        assert_eq!(body["updatedAt"], "2026-11-10T12:00:00.5");
+        assert!(body["approvedAt"].is_null());
+        assert_eq!(body["items"][1]["unitPrice"].to_string(), "5.55");
+        assert!(body["items"][1]["condition"].is_null());
+        let empty = Return {
+            row: row(ReturnStatus::Requested),
+            items: Vec::new(),
+        };
+        assert_eq!(
+            estimated_refund(&empty.row, &empty.items).to_string(),
+            "0.00"
+        );
+    }
+
+    #[test]
+    fn return_updates_carry_the_refund_and_note_only_when_set() {
+        let plain = return_updated(&row(ReturnStatus::Approved));
+        assert_eq!(plain.template, NotificationTemplate::ReturnUpdated);
+        assert_eq!(plain.username, "client");
+        assert_eq!(
+            plain.properties,
+            BTreeMap::from([
+                ("orderId".to_owned(), "7".to_owned()),
+                ("returnId".to_owned(), "5".to_owned()),
+                ("status".to_owned(), "APPROVED".to_owned()),
+            ])
+        );
+        let mut refunded = row(ReturnStatus::Refunded);
+        refunded.refund_amount = Some(d("23.00"));
+        refunded.resolution_note = Some("Refunded in full".into());
+        let message = return_updated(&refunded);
+        assert_eq!(message.properties["refundAmount"], "23.00");
+        assert_eq!(message.properties["note"], "Refunded in full");
+    }
 }

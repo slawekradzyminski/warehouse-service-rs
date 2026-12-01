@@ -304,4 +304,129 @@ mod tests {
         }
         assert!("picked".parse::<ShipmentStatus>().is_err());
     }
+
+    fn round_trips<T>(all: &[T])
+    where
+        T: Copy
+            + PartialEq
+            + fmt::Debug
+            + fmt::Display
+            + FromStr
+            + serde::Serialize
+            + serde::de::DeserializeOwned,
+    {
+        for value in all {
+            let json = serde_json::to_string(value).unwrap();
+            assert_eq!(json, format!("\"{value}\""));
+            assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+            assert!(
+                value
+                    .to_string()
+                    .parse::<T>()
+                    .is_ok_and(|parsed| parsed == *value)
+            );
+        }
+        assert!(serde_json::from_str::<T>("\"NOT_A_VALUE\"").is_err());
+        assert!(serde_json::from_str::<T>("1").is_err());
+        assert!(serde_json::from_str::<T>("null").is_err());
+    }
+
+    #[test]
+    fn every_enum_round_trips_through_json_by_its_upper_case_name() {
+        round_trips(ShipmentStatus::ALL);
+        round_trips(FulfilmentState::ALL);
+        round_trips(OrderStatus::ALL);
+        round_trips(Carrier::ALL);
+        round_trips(StockingRole::ALL);
+        round_trips(TrackingStatus::ALL);
+        round_trips(NotificationTemplate::ALL);
+        round_trips(PurchaseOrderStatus::ALL);
+        round_trips(ItemCondition::ALL);
+        round_trips(ReturnReason::ALL);
+        round_trips(ReturnStatus::ALL);
+        round_trips(InventoryMovementType::ALL);
+        round_trips(ReservationStatus::ALL);
+    }
+
+    #[test]
+    fn parsing_is_exact_and_names_the_enum_on_failure() {
+        for text in [
+            "awaiting_pick",
+            " AWAITING_PICK",
+            "AWAITING_PICK ",
+            "AwaitingPick",
+            "",
+        ] {
+            assert!(text.parse::<ShipmentStatus>().is_err(), "{text:?}");
+        }
+        assert_eq!("UPS".parse::<Carrier>(), Ok(Carrier::Ups));
+        assert_eq!(
+            "FEDEX".parse::<Carrier>().unwrap_err(),
+            "unknown Carrier FEDEX"
+        );
+        let error = serde_json::from_str::<ReturnReason>("\"BROKEN\"").unwrap_err();
+        assert!(error.to_string().contains("unknown ReturnReason BROKEN"));
+    }
+
+    #[test]
+    fn all_lists_the_values_in_declaration_order() {
+        assert_eq!(
+            Carrier::ALL,
+            [Carrier::Inpost, Carrier::Dpd, Carrier::Dhl, Carrier::Ups]
+        );
+        assert_eq!(FulfilmentState::ALL.first(), Some(&FulfilmentState::None));
+        assert_eq!(
+            FulfilmentState::ALL.last(),
+            Some(&FulfilmentState::Cancelled)
+        );
+        assert_eq!(ShipmentStatus::ALL.len(), 6);
+        assert_eq!(InventoryMovementType::ALL.len(), 6);
+    }
+
+    #[test]
+    fn tracking_number_formats_reject_empty_padded_and_non_ascii_input() {
+        for carrier in Carrier::ALL {
+            assert!(!carrier.accepts_tracking_number(""), "{carrier}");
+        }
+        assert!(!Carrier::Dhl.accepts_tracking_number(" 123456789"));
+        assert!(!Carrier::Dhl.accepts_tracking_number("12345678901"));
+        // Arabic-Indic and full-width digits are not ASCII digits.
+        assert!(!Carrier::Dhl.accepts_tracking_number("١٢٣٤٥"));
+        assert!(!Carrier::Dhl.accepts_tracking_number("１２３４５"));
+        assert!(Carrier::Dpd.accepts_tracking_number("00000000000000"));
+        assert!(Carrier::Ups.accepts_tracking_number("1Z0000000000000000"));
+        assert!(Carrier::Ups.accepts_tracking_number("1ZZZZZZZZZZZZZZZZZ"));
+        assert!(!Carrier::Ups.accepts_tracking_number("2Z999AA10123456784"));
+        assert!(!Carrier::Ups.accepts_tracking_number("1Z999-A10123456784"));
+        assert!(!Carrier::Ups.accepts_tracking_number("1Z999AA101234567845"));
+        // 18 bytes, but one of them is half of a two-byte character.
+        assert!(!Carrier::Ups.accepts_tracking_number("1Z12345678901234é"));
+    }
+
+    #[test]
+    fn tracking_formats_describe_the_rule() {
+        assert_eq!(Carrier::Inpost.tracking_format(), "24 digits");
+        assert_eq!(Carrier::Dpd.tracking_format(), "14 digits");
+        assert_eq!(Carrier::Dhl.tracking_format(), "10 digits");
+        assert_eq!(
+            Carrier::Ups.tracking_format(),
+            "1Z followed by 16 upper-case letters or digits"
+        );
+    }
+
+    #[test]
+    fn only_submitted_and_partially_received_orders_accept_receipts() {
+        let open: Vec<_> = PurchaseOrderStatus::ALL
+            .iter()
+            .filter(|status| status.is_open_for_receipt())
+            .copied()
+            .collect();
+        assert_eq!(
+            open,
+            [
+                PurchaseOrderStatus::Submitted,
+                PurchaseOrderStatus::PartiallyReceived
+            ]
+        );
+    }
 }

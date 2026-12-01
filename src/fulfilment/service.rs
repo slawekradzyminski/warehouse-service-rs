@@ -903,3 +903,121 @@ pub fn distinct(ids: impl IntoIterator<Item = i64>) -> Vec<i64> {
 pub fn age(duration: std::time::Duration) -> chrono::TimeDelta {
     delta(duration)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    fn shipment(status: ShipmentStatus) -> Shipment {
+        let at = chrono::NaiveDateTime::parse_from_str("2026-11-10T12:00:00", "%Y-%m-%dT%H:%M:%S")
+            .unwrap();
+        Shipment {
+            id: 1,
+            order_id: 7,
+            username: "client".into(),
+            location_code: "KRK".into(),
+            lines_pending: false,
+            total_units: 1,
+            status,
+            carrier: None,
+            tracking_number: None,
+            simulated: false,
+            weight_kg: None,
+            created_by: "warehouse".into(),
+            last_actor: "warehouse".into(),
+            version: 0,
+            created_at: at,
+            updated_at: at,
+            picked_at: None,
+            packed_at: None,
+            shipped_at: None,
+            delivered_at: None,
+            cancelled_at: None,
+        }
+    }
+
+    #[test]
+    fn transitions_outside_the_allowed_statuses_answer_409() {
+        let packed = shipment(ShipmentStatus::Packed);
+        assert!(require(&packed, "ship", &[ShipmentStatus::Packed]).is_ok());
+        assert!(
+            require(
+                &packed,
+                "ship",
+                &[ShipmentStatus::Picked, ShipmentStatus::Packed]
+            )
+            .is_ok()
+        );
+        let error = require(&packed, "pick", &[ShipmentStatus::AwaitingPick]).unwrap_err();
+        assert!(error.is_status(StatusCode::CONFLICT));
+        assert_eq!(error.message(), "Cannot pick a shipment in status PACKED");
+        assert!(require(&packed, "anything", &[]).is_err());
+        assert_eq!(
+            CANCELLABLE,
+            [ShipmentStatus::AwaitingPick, ShipmentStatus::Picked]
+        );
+    }
+
+    #[test]
+    fn tracking_numbers_are_trimmed_and_upper_cased_before_the_format_check() {
+        assert_eq!(
+            normalise_tracking_number(Carrier::Ups, " 1z999aa10123456784\n").unwrap(),
+            "1Z999AA10123456784"
+        );
+        assert_eq!(
+            normalise_tracking_number(Carrier::Dhl, "1234567890").unwrap(),
+            "1234567890"
+        );
+        let error = normalise_tracking_number(Carrier::Dhl, "12345").unwrap_err();
+        assert!(error.is_status(StatusCode::BAD_REQUEST));
+        assert_eq!(error.message(), "Tracking number for DHL must be 10 digits");
+        let error = normalise_tracking_number(Carrier::Inpost, "").unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Tracking number for INPOST must be 24 digits"
+        );
+        let error = normalise_tracking_number(Carrier::Ups, "1Z 999AA1012345678").unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Tracking number for UPS must be 1Z followed by 16 upper-case letters or digits"
+        );
+    }
+
+    #[test]
+    fn distinct_keeps_the_first_appearance_order() {
+        assert_eq!(distinct([3, 1, 3, 2, 1]), [3, 1, 2]);
+        assert_eq!(distinct(Vec::new()), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn ages_convert_and_saturate() {
+        assert_eq!(
+            age(std::time::Duration::from_mins(2)),
+            chrono::TimeDelta::minutes(2)
+        );
+        assert_eq!(age(std::time::Duration::MAX), chrono::TimeDelta::MAX);
+    }
+
+    #[test]
+    fn the_locked_parcel_is_found_among_the_order_parcels() {
+        let mut first = shipment(ShipmentStatus::AwaitingPick);
+        first.id = 10;
+        let mut second = shipment(ShipmentStatus::Picked);
+        second.id = 11;
+        let mut order = LockedOrder {
+            lock: OrderLock {
+                order_id: 7,
+                mirrored_state: None,
+            },
+            parcel_id: 11,
+            parcels: vec![first, second],
+        };
+        assert_eq!(order.parcel().status, ShipmentStatus::Picked);
+        order.parcel_mut().total_units = 5;
+        assert_eq!(order.parcels[1].total_units, 5);
+        assert_eq!(shipment_not_found().message(), "Shipment not found");
+        assert_eq!(order_not_found().message(), "Order not found");
+        assert!(already_released().is_status(StatusCode::CONFLICT));
+    }
+}

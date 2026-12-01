@@ -55,4 +55,32 @@ mod tests {
         clock.advance(std::time::Duration::from_secs(3600));
         assert!(clock.now() - before >= TimeDelta::seconds(3600));
     }
+
+    #[test]
+    fn deltas_are_exact_and_saturate() {
+        assert_eq!(
+            delta(std::time::Duration::from_millis(1500)),
+            TimeDelta::milliseconds(1500)
+        );
+        assert_eq!(delta(std::time::Duration::ZERO), TimeDelta::zero());
+        assert_eq!(delta(std::time::Duration::MAX), TimeDelta::MAX);
+    }
+
+    #[test]
+    fn truncation_drops_only_the_sub_microsecond_part() {
+        let at = DateTime::parse_from_rfc3339("2026-11-10T12:00:00.123456789Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(truncate_to_micros(at).nanosecond(), 123_456_000);
+    }
+
+    #[test]
+    fn advancing_accumulates() {
+        let clock = Clock::new();
+        let start = clock.now();
+        clock.advance(std::time::Duration::from_mins(1));
+        clock.advance(std::time::Duration::from_mins(1));
+        let moved = clock.now() - start;
+        assert!(moved >= TimeDelta::minutes(2) && moved < TimeDelta::minutes(3));
+    }
 }

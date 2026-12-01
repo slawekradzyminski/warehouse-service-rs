@@ -459,3 +459,173 @@ pub async fn reconciliation(state: &AppState) -> ApiResult<Vec<ReconciliationDto
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::StockingRole::Primary;
+    use chrono::NaiveDateTime;
+
+    fn parcel(id: i64, location: &str, status: ShipmentStatus) -> Shipment {
+        let at = NaiveDateTime::parse_from_str("2026-11-10T12:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        Shipment {
+            id,
+            order_id: 7,
+            username: "client".into(),
+            location_code: location.into(),
+            lines_pending: false,
+            total_units: 1,
+            status,
+            carrier: None,
+            tracking_number: None,
+            simulated: false,
+            weight_kg: None,
+            created_by: "warehouse".into(),
+            last_actor: "warehouse".into(),
+            version: 0,
+            created_at: at,
+            updated_at: at,
+            picked_at: None,
+            packed_at: None,
+            shipped_at: None,
+            delivered_at: None,
+            cancelled_at: None,
+        }
+    }
+
+    fn location(code: &str, active: bool, roles: &[(&str, StockingRole)]) -> Location {
+        Location {
+            code: code.into(),
+            priority: 1,
+            active,
+            roles: roles
+                .iter()
+                .map(|(category, role)| ((*category).to_owned(), *role))
+                .collect(),
+        }
+    }
+
+    fn locations() -> Vec<Location> {
+        vec![
+            location("KRK", true, &[("*", Primary)]),
+            location("GDN", true, &[("books", Primary)]),
+            location("WAW", false, &[("*", Primary)]),
+        ]
+    }
+
+    fn check(
+        target: &str,
+        categories: &[Option<String>],
+        others: &[Shipment],
+    ) -> ApiResult<String> {
+        checked_target(
+            target,
+            &parcel(1, "KRK", ShipmentStatus::AwaitingPick),
+            categories,
+            &locations(),
+            &by_location(others),
+        )
+    }
+
+    fn conflict(result: ApiResult<String>) -> String {
+        let error = result.unwrap_err();
+        assert!(error.is_status(StatusCode::CONFLICT), "{error:?}");
+        error.message()
+    }
+
+    #[test]
+    fn location_codes_are_trimmed_and_upper_cased() {
+        assert_eq!(code(" gdn "), "GDN");
+        assert_eq!(code("krk1"), "KRK1");
+    }
+
+    #[test]
+    fn lines_go_only_to_new_or_awaiting_pick_parcels() {
+        assert!(accepts_lines(None));
+        assert!(accepts_lines(Some(&parcel(
+            1,
+            "KRK",
+            ShipmentStatus::AwaitingPick
+        ))));
+        for status in [
+            ShipmentStatus::Picked,
+            ShipmentStatus::Packed,
+            ShipmentStatus::Shipped,
+            ShipmentStatus::Delivered,
+            ShipmentStatus::Cancelled,
+        ] {
+            assert!(!accepts_lines(Some(&parcel(1, "KRK", status))), "{status}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_target_must_exist_differ_be_active_and_stock_every_category() {
+        let books = [Some("Books".to_owned())];
+        assert_eq!(check("GDN", &books, &[]).unwrap(), "GDN");
+        let missing = check("XYZ", &books, &[]).unwrap_err();
+        assert!(missing.is_status(StatusCode::NOT_FOUND));
+        assert_eq!(missing.message(), "Warehouse location not found");
+        assert_eq!(
+            conflict(check("KRK", &books, &[])),
+            "Shipment is already at KRK"
+        );
+        assert_eq!(
+            conflict(check("WAW", &books, &[])),
+            "Warehouse location WAW is not active"
+        );
+        assert_eq!(
+            conflict(check("GDN", &[Some("Garden".to_owned())], &[])),
+            "Warehouse location GDN does not stock Garden"
+        );
+        assert_eq!(
+            conflict(check("GDN", &[None], &[])),
+            "Warehouse location GDN does not stock null"
+        );
+    }
+
+    #[test]
+    fn an_explicit_target_with_a_parcel_of_the_order_needs_it_awaiting_pick() {
+        let books = [Some("Books".to_owned())];
+        let waiting = [parcel(2, "GDN", ShipmentStatus::AwaitingPick)];
+        assert_eq!(check("GDN", &books, &waiting).unwrap(), "GDN");
+        let picked = [parcel(2, "GDN", ShipmentStatus::Picked)];
+        assert_eq!(
+            conflict(check("GDN", &books, &picked)),
+            "The order's parcel at GDN is already PICKED"
+        );
+    }
+
+    #[test]
+    fn location_views_list_their_categories_by_role() {
+        let mut stocking = HashMap::new();
+        stocking.insert(
+            "KRK".to_owned(),
+            (vec!["*".to_owned()], vec!["books".to_owned()]),
+        );
+        let view = location_dto(
+            ("KRK".into(), "Krakow".into(), "Krakow".into(), true, 1),
+            &stocking,
+        );
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({"code": "KRK", "name": "Krakow", "city": "Krakow", "active": true,
+                "priority": 1, "primaryCategories": ["*"], "backupCategories": ["books"]})
+        );
+        let bare = location_dto(
+            ("GDN".into(), "Gdansk".into(), "Gdansk".into(), false, 2),
+            &stocking,
+        );
+        assert!(bare.primary_categories.is_empty() && bare.backup_categories.is_empty());
+    }
+
+    #[test]
+    fn parcels_are_indexed_by_location() {
+        let parcels = [
+            parcel(1, "KRK", ShipmentStatus::Picked),
+            parcel(2, "GDN", ShipmentStatus::AwaitingPick),
+        ];
+        let indexed = by_location(&parcels);
+        assert_eq!(indexed.len(), 2);
+        assert_eq!(indexed["GDN"].id, 2);
+    }
+}

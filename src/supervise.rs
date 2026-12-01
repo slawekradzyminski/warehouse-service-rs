@@ -165,4 +165,21 @@ mod tests {
         let payload: Box<dyn Any + Send> = Box::new(String::from("text"));
         assert_eq!(panic_message(payload.as_ref()), "text");
     }
+
+    #[test]
+    fn panic_messages_come_from_str_and_string_payloads() {
+        let text: Box<dyn Any + Send> = Box::new("static");
+        assert_eq!(panic_message(text.as_ref()), "static");
+        let owned: Box<dyn Any + Send> = Box::new(String::from("formatted 7"));
+        assert_eq!(panic_message(owned.as_ref()), "formatted 7");
+        let other: Box<dyn Any + Send> = Box::new(42_u8);
+        assert_eq!(panic_message(other.as_ref()), "non-string panic payload");
+    }
+
+    #[test]
+    fn the_first_delays_are_one_two_four_seconds() {
+        let mut backoff = Backoff::default();
+        let delays: Vec<u64> = (0..8).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+    }
 }

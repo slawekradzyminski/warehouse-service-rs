@@ -939,3 +939,255 @@ pub async fn movements(
         total,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The `(field, message)` pairs of a validation failure; empty when valid.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Ok(_) => Vec::new(),
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("not a validation error: {other:?}"),
+        }
+    }
+
+    fn fields<T>(result: ApiResult<T>) -> Vec<String> {
+        errors(result).into_iter().map(|(field, _)| field).collect()
+    }
+
+    fn reserve(body: &serde_json::Value) -> ReserveRequest {
+        serde_json::from_value(body.clone()).unwrap()
+    }
+
+    const RESERVATION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[test]
+    fn a_complete_reservation_is_valid() {
+        let request = reserve(&json!({"reservationId": RESERVATION, "username": "client",
+            "lines": [{"productId": 1, "quantity": 2}]}));
+        assert!(request.validate().is_ok());
+    }
+
+    #[test]
+    fn an_empty_reservation_reports_every_required_field() {
+        assert_eq!(
+            errors(reserve(&json!({})).validate()),
+            [
+                ("reservationId".to_owned(), "must not be null".to_owned()),
+                ("username".to_owned(), "must not be blank".to_owned()),
+                ("lines".to_owned(), "must not be empty".to_owned()),
+            ]
+        );
+        assert_eq!(
+            fields(
+                reserve(&json!({"reservationId": RESERVATION, "username": " ", "lines": []}))
+                    .validate()
+            ),
+            ["username", "lines"]
+        );
+    }
+
+    #[test]
+    fn reservation_lines_are_validated_one_by_one() {
+        let request = reserve(
+            &json!({"reservationId": RESERVATION, "username": "client", "lines": [
+                {"productId": 1, "quantity": 1},
+                null,
+                {"productId": 0, "quantity": 0},
+                {},
+                {"productId": -5, "quantity": -1}
+            ]}),
+        );
+        assert_eq!(
+            errors(request.validate()),
+            [
+                ("lines[1]".to_owned(), "must not be null".to_owned()),
+                (
+                    "lines[2].productId".to_owned(),
+                    "must be greater than 0".to_owned()
+                ),
+                (
+                    "lines[2].quantity".to_owned(),
+                    "must be greater than 0".to_owned()
+                ),
+                (
+                    "lines[3].productId".to_owned(),
+                    "must not be null".to_owned()
+                ),
+                (
+                    "lines[3].quantity".to_owned(),
+                    "must not be null".to_owned()
+                ),
+                (
+                    "lines[4].productId".to_owned(),
+                    "must be greater than 0".to_owned()
+                ),
+                (
+                    "lines[4].quantity".to_owned(),
+                    "must be greater than 0".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn reservations_allow_at_most_100_lines_and_255_character_usernames() {
+        let line = json!({"productId": 1, "quantity": 1});
+        let hundred = reserve(
+            &json!({"reservationId": RESERVATION, "username": "a".repeat(255),
+            "lines": vec![line.clone(); 100]}),
+        );
+        assert!(hundred.validate().is_ok());
+        let too_many = reserve(
+            &json!({"reservationId": RESERVATION, "username": "a".repeat(256),
+            "lines": vec![line; 101]}),
+        );
+        assert_eq!(
+            errors(too_many.validate()),
+            [
+                (
+                    "username".to_owned(),
+                    "size must be between 0 and 255".to_owned()
+                ),
+                (
+                    "lines".to_owned(),
+                    "size must be between 0 and 100".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn confirmations_need_a_positive_order_id() {
+        let confirm = |body: serde_json::Value| {
+            serde_json::from_value::<ConfirmRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert_eq!(confirm(json!({"orderId": 9})).unwrap(), 9);
+        assert_eq!(
+            errors(confirm(json!({}))),
+            [("orderId".to_owned(), "must not be null".to_owned())]
+        );
+        assert_eq!(
+            errors(confirm(json!({"orderId": 0}))),
+            [("orderId".to_owned(), "must be greater than 0".to_owned())]
+        );
+        assert_eq!(fields(confirm(json!({"orderId": -1}))), ["orderId"]);
+    }
+
+    #[test]
+    fn adjustments_need_every_field() {
+        let adjust = |body: serde_json::Value| {
+            serde_json::from_value::<AdjustmentRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert!(
+            adjust(json!({"productId": 1, "delta": -3, "reason": "Damaged", "requestId": RESERVATION, "actor": "admin"}))
+                .is_ok()
+        );
+        assert!(
+            adjust(json!({"productId": 1, "delta": 0, "reason": "x", "requestId": RESERVATION, "actor": "a"}))
+                .is_ok(),
+            "a zero delta passes validation"
+        );
+        assert_eq!(
+            fields(adjust(json!({}))),
+            ["productId", "delta", "reason", "requestId", "actor"]
+        );
+        assert_eq!(
+            errors(adjust(
+                json!({"productId": 0, "delta": 1, "reason": "r".repeat(501),
+                "requestId": RESERVATION, "actor": "a".repeat(256)})
+            )),
+            [
+                ("productId".to_owned(), "must be greater than 0".to_owned()),
+                (
+                    "reason".to_owned(),
+                    "size must be between 0 and 500".to_owned()
+                ),
+                (
+                    "actor".to_owned(),
+                    "size must be between 0 and 255".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn initial_stock_may_be_zero_but_not_negative() {
+        let initial = |body: serde_json::Value| {
+            serde_json::from_value::<InitialStockRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        assert!(initial(json!({"initialQuantity": 0, "actor": "admin"})).is_ok());
+        assert_eq!(
+            errors(initial(json!({"initialQuantity": -1, "actor": "admin"}))),
+            [(
+                "initialQuantity".to_owned(),
+                "must be greater than or equal to 0".to_owned()
+            )]
+        );
+        assert_eq!(
+            fields(initial(json!({"actor": "\t"}))),
+            ["initialQuantity", "actor"]
+        );
+    }
+
+    fn movement(ledger_version: Option<i64>) -> Movement {
+        Movement {
+            id: 3,
+            product_id: 1,
+            order_id: Some(9),
+            reservation_id: None,
+            kind: InventoryMovementType::OrderDeducted,
+            delta: -2,
+            quantity_after: 8,
+            actor: "system".into(),
+            reason: ORDER_DEDUCTION.into(),
+            request_id: None,
+            ledger_version,
+            created_at: crate::json::parse_local_date_time("2026-11-10T12:00:00.5").unwrap(),
+        }
+    }
+
+    #[test]
+    fn movements_serialise_with_their_type_and_imported_ones_have_version_zero() {
+        assert_eq!(
+            serde_json::to_value(movement_dto(movement(Some(4)))).unwrap(),
+            json!({"id": 3, "productId": 1, "orderId": 9, "type": "ORDER_DEDUCTED", "delta": -2,
+                "quantityAfter": 8, "actor": "system", "reason": "Order deduction", "requestId": null,
+                "createdAt": "2026-11-10T12:00:00.5"})
+        );
+        assert_eq!(adjustment_dto(movement(Some(4))).ledger_version, 4);
+        assert_eq!(adjustment_dto(movement(None)).ledger_version, 0);
+        let item = item_dto(&StockItem {
+            product_id: 1,
+            quantity: 8,
+            ledger_version: 4,
+        });
+        assert_eq!(
+            serde_json::to_value(item).unwrap(),
+            json!({"productId": 1, "quantity": 8, "ledgerVersion": 4})
+        );
+    }
+
+    #[test]
+    fn stock_errors_carry_the_product() {
+        let error = stock_error(StatusCode::CONFLICT, "Insufficient stock", Some(4));
+        assert!(error.is_status(StatusCode::CONFLICT));
+        assert!(matches!(
+            error,
+            ApiError::Stock {
+                product_id: Some(4),
+                ..
+            }
+        ));
+        assert_eq!(product_not_found().message(), "Product not found");
+    }
+}

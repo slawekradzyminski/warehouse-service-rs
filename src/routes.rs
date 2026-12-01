@@ -957,4 +957,139 @@ mod tests {
         assert!(!location_code_pattern("GDN-1"));
         assert!(!location_code_pattern(""));
     }
+
+    fn weight_errors(text: &str) -> Vec<String> {
+        match validate_weight(Some(Decimal::from_str(text).unwrap())) {
+            Ok(_) => Vec::new(),
+            Err(ApiError::Validation(errors)) => {
+                errors.into_iter().map(|(_, message)| message).collect()
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn weights_check_the_range_and_the_scale_separately() {
+        assert_eq!(weight_errors("0.01"), Vec::<String>::new());
+        assert_eq!(weight_errors("30"), Vec::<String>::new());
+        assert_eq!(weight_errors("1.50000"), Vec::<String>::new());
+        assert_eq!(
+            weight_errors("0.009"),
+            [WEIGHT_RANGE, "Package weight must have at most 2 decimals"]
+        );
+        assert_eq!(
+            weight_errors("29.999"),
+            ["Package weight must have at most 2 decimals"]
+        );
+        assert_eq!(weight_errors("0"), [WEIGHT_RANGE]);
+        assert_eq!(weight_errors("-1"), [WEIGHT_RANGE]);
+        assert_eq!(
+            weight_errors("100"),
+            [WEIGHT_RANGE, "Package weight must have at most 2 decimals"],
+            "three integer digits"
+        );
+        assert!(matches!(
+            validate_weight(None),
+            Err(ApiError::Validation(errors)) if errors == [("weightKg".to_owned(), "Package weight is required".to_owned())]
+        ));
+        assert_eq!(
+            validate_weight(Some(Decimal::from_str("2.5").unwrap()))
+                .unwrap()
+                .to_string(),
+            "2.5"
+        );
+    }
+
+    #[test]
+    fn location_codes_are_one_to_eight_ascii_letters_or_digits() {
+        assert!(location_code_pattern("KRK1"));
+        assert!(location_code_pattern("ABCDEFGH"));
+        assert!(location_code_pattern("\t krk \n"));
+        assert!(!location_code_pattern("ABCDEFGHI"));
+        assert!(!location_code_pattern("   "));
+        assert!(!location_code_pattern("KR K"));
+        assert!(!location_code_pattern("ŁDZ"));
+        assert!(!location_code_pattern("KRK_1"));
+    }
+
+    #[test]
+    fn without_any_host_the_local_default_is_advertised() {
+        assert_eq!(server_base_url(&HeaderMap::new()), "http://localhost:4003");
+        assert_eq!(
+            server_base_url(&headers(&[("x-forwarded-proto", "https")])),
+            "http://localhost:4003"
+        );
+    }
+
+    #[test]
+    fn forwarded_ports_apply_only_when_the_host_has_none() {
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("x-forwarded-host", "shop.test"),
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-port", "8443"),
+            ])),
+            "https://shop.test:8443"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("x-forwarded-host", "shop.test:9000"),
+                ("x-forwarded-port", "8443"),
+            ])),
+            "http://shop.test:9000"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[("host", "shop.test:80")])),
+            "http://shop.test"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("host", "shop.test:"),
+                ("x-forwarded-port", "81")
+            ])),
+            "http://shop.test:81"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("host", "shop.test"),
+                ("x-forwarded-proto", "  "),
+            ])),
+            "http://shop.test"
+        );
+    }
+
+    #[test]
+    fn ipv6_hosts_keep_their_brackets() {
+        assert_eq!(
+            server_base_url(&headers(&[("host", "[::1]:4003")])),
+            "http://[::1]:4003"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[
+                ("host", "[::1]"),
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-port", "443")
+            ])),
+            "https://[::1]"
+        );
+        assert_eq!(
+            server_base_url(&headers(&[("host", "[::1")])),
+            "http://[::1"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_api_document_advertises_the_request_server() {
+        let response = api_docs(headers(&[("host", "localhost:4003")])).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            document["servers"],
+            json!([{"url": "http://localhost:4003", "description": "Generated server url"}])
+        );
+        assert!(document["paths"].is_object());
+    }
 }

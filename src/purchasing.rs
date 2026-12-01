@@ -1120,4 +1120,311 @@ mod tests {
         assert!(!digits_within(Decimal::from_str("1.234").unwrap(), 8, 2));
         assert!(digits_within(Decimal::from_str("640.00").unwrap(), 8, 2));
     }
+
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Ok(_) => Vec::new(),
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("not a validation error: {other:?}"),
+        }
+    }
+
+    fn pair(field: &str, message: &str) -> (String, String) {
+        (field.to_owned(), message.to_owned())
+    }
+
+    fn supplier(name: Option<&str>, email: Option<&str>, days: Option<i32>) -> ApiResult<()> {
+        SupplierRequest {
+            name: name.map(str::to_owned),
+            email: email.map(str::to_owned),
+            lead_time_days: days,
+        }
+        .validate()
+    }
+
+    #[test]
+    fn suppliers_need_a_name_an_email_and_a_lead_time() {
+        assert!(supplier(Some("Nordic"), Some("orders@nordic.example"), Some(0)).is_ok());
+        assert!(supplier(Some("Nordic"), Some("orders@nordic.example"), Some(365)).is_ok());
+        assert_eq!(
+            errors(supplier(None, None, None)),
+            [
+                pair("name", "Supplier name is required"),
+                pair("email", "Supplier email is required"),
+                pair("leadTimeDays", "Lead time is required"),
+            ]
+        );
+        assert_eq!(
+            errors(supplier(Some(""), Some(""), Some(-1))),
+            [
+                pair("name", "Supplier name is required"),
+                pair("name", "Supplier name must be between 2 and 120 characters"),
+                pair("email", "Supplier email is required"),
+                pair("leadTimeDays", "Lead time must be between 0 and 365 days"),
+            ]
+        );
+        assert_eq!(
+            errors(supplier(Some("N"), Some("x@y"), Some(366))),
+            [
+                pair("name", "Supplier name must be between 2 and 120 characters"),
+                pair("leadTimeDays", "Lead time must be between 0 and 365 days"),
+            ]
+        );
+        assert!(supplier(Some(&"ż".repeat(120)), Some("x@y"), Some(1)).is_ok());
+        assert_eq!(
+            errors(supplier(Some(&"n".repeat(121)), Some("x@y"), Some(1))).len(),
+            1
+        );
+        assert_eq!(
+            errors(supplier(Some("Nordic"), Some("not an email"), Some(1))),
+            [pair("email", "Invalid email format")]
+        );
+    }
+
+    #[test]
+    fn email_edge_cases() {
+        for valid in [
+            "",
+            "first.last@example.com",
+            "a+tag@sub.example.co.uk",
+            "o'brien@example.ie",
+            "zażółć@example.pl",
+            "a@b-c.d",
+        ] {
+            assert!(valid_email(valid), "{valid:?}");
+        }
+        let long_local = format!("{}@example.com", "a".repeat(65));
+        for invalid in [
+            "@example.com",
+            "a@",
+            "a@@b",
+            ".a@b",
+            "a.@b",
+            "a..b@c",
+            "a@b..c",
+            "a@-b.c",
+            "a@b-.c",
+            "a@b_c.d",
+            "a b@c",
+            "a@b c",
+            long_local.as_str(),
+        ] {
+            assert!(!valid_email(invalid), "{invalid:?}");
+        }
+        assert!(valid_email(&format!("{}@example.com", "a".repeat(64))));
+    }
+
+    fn purchase_order(body: &str) -> ApiResult<()> {
+        serde_json::from_str::<PurchaseOrderRequest>(body)
+            .unwrap()
+            .validate()
+    }
+
+    #[test]
+    fn purchase_orders_need_a_supplier_and_valid_lines() {
+        assert!(
+            purchase_order(
+                r#"{"supplierId":1,"note":"rush","lines":[{"productId":1,"quantity":100000,"unitCost":99999999.99}]}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            purchase_order(r#"{"supplierId":1}"#).is_ok(),
+            "lines are optional"
+        );
+        assert!(purchase_order(r#"{"supplierId":1,"lines":[null]}"#).is_ok());
+        assert_eq!(
+            errors(purchase_order("{}")),
+            [pair("supplierId", "Supplier ID is required")]
+        );
+        assert_eq!(
+            errors(purchase_order(
+                r#"{"supplierId":1,"lines":[{},{"productId":1,"quantity":0,"unitCost":0},{"productId":2,"quantity":100001,"unitCost":0.001}]}"#
+            )),
+            [
+                pair("lines[0].productId", "Product ID is required"),
+                pair("lines[0].quantity", "Quantity is required"),
+                pair("lines[0].unitCost", "Unit cost is required"),
+                pair("lines[1].quantity", "Quantity must be between 1 and 100000"),
+                pair("lines[1].unitCost", "Unit cost must be greater than 0"),
+                pair("lines[2].quantity", "Quantity must be between 1 and 100000"),
+                pair(
+                    "lines[2].unitCost",
+                    "Unit cost must have at most 8 digits and 2 decimals"
+                ),
+                pair("lines[2].unitCost", "Unit cost must be greater than 0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn purchase_orders_have_at_most_200_lines_and_500_character_notes() {
+        let line = r#"{"productId":1,"quantity":1,"unitCost":1.00}"#;
+        let body = |lines: usize, note: usize| {
+            format!(
+                r#"{{"supplierId":1,"note":"{}","lines":[{}]}}"#,
+                "n".repeat(note),
+                vec![line; lines].join(",")
+            )
+        };
+        assert!(purchase_order(&body(200, 500)).is_ok());
+        assert_eq!(
+            errors(purchase_order(&body(201, 501))),
+            [
+                pair("note", "Note cannot exceed 500 characters"),
+                pair("lines", "A purchase order can have at most 200 lines"),
+            ]
+        );
+    }
+
+    #[test]
+    fn digit_limits_ignore_trailing_zeros_and_the_sign() {
+        let within = |text: &str| digits_within(Decimal::from_str(text).unwrap(), 8, 2);
+        assert!(within("0.01"));
+        assert!(within("1.10000"));
+        assert!(within("-12345678.99"));
+        assert!(within("100"));
+        assert!(within("0"));
+        assert!(!within("100000000"));
+        assert!(!within("0.011"));
+        assert!(!within("-0.001"));
+    }
+
+    #[test]
+    fn receipts_need_a_request_id_and_positive_lines() {
+        let receipt = |body: &str| {
+            serde_json::from_str::<ReceiptRequest>(body)
+                .unwrap()
+                .validate()
+        };
+        let request_id = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        assert!(
+            receipt(&format!(
+                r#"{{"requestId":"{request_id}","lines":[{{"productId":1,"quantity":1}}]}}"#
+            ))
+            .is_ok()
+        );
+        assert_eq!(
+            errors(receipt("{}")),
+            [
+                pair("requestId", "requestId is required"),
+                pair("lines", "At least one receipt line is required"),
+            ]
+        );
+        assert_eq!(
+            errors(receipt(&format!(
+                r#"{{"requestId":"{request_id}","lines":[null,{{"quantity":0}},{{"productId":1}}]}}"#
+            ))),
+            [
+                pair("lines[1].productId", "Product ID is required"),
+                pair("lines[1].quantity", "Quantity must be at least 1"),
+                pair("lines[2].quantity", "Quantity is required"),
+            ]
+        );
+    }
+
+    #[test]
+    fn suggestions_start_at_the_threshold_and_fill_up_to_four_times_it() {
+        let product = |stock: i32| Product {
+            id: 3,
+            name: Some("Toaster".into()),
+            category: Some("Home".into()),
+            price: None,
+            stock_quantity: stock,
+        };
+        let at_threshold = suggestion(product(4), 1, 5).unwrap();
+        assert_eq!(at_threshold.suggested_quantity, 15);
+        assert_eq!(at_threshold.product_name.as_deref(), Some("Toaster"));
+        assert!(suggestion(product(5), 1, 5).is_none());
+        let oversold = suggestion(product(-3), 0, 0).unwrap();
+        assert_eq!(oversold.suggested_quantity, 3);
+        assert!(suggestion(product(0), 0, -1).is_none());
+        assert_eq!(MAX_REORDER_THRESHOLD, 536_870_911);
+    }
+
+    #[test]
+    fn empty_receipts_have_the_fingerprint_of_the_empty_string() {
+        assert_eq!(
+            fingerprint(&BTreeMap::new()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_ne!(
+            fingerprint(&BTreeMap::from([(1, 2)])),
+            fingerprint(&BTreeMap::from([(1, 3)]))
+        );
+    }
+
+    #[test]
+    fn ledger_request_ids_differ_per_purchase_order() {
+        let request = Uuid::parse_str("6f9619ff-8b86-d011-b42d-00cf4fc964ff").unwrap();
+        assert_eq!(
+            ledger_request_id(12, request).to_string(),
+            "6eb6bfb4-7834-31d0-8665-1ecf6cfab5a4"
+        );
+        assert_ne!(
+            ledger_request_id(13, request),
+            ledger_request_id(12, request)
+        );
+        assert_eq!(
+            ledger_request_id(12, request),
+            ledger_request_id(12, request)
+        );
+    }
+
+    fn at(text: &str) -> NaiveDateTime {
+        crate::json::parse_local_date_time(text).unwrap()
+    }
+
+    #[test]
+    fn purchase_order_views_total_the_lines() {
+        let line = |product_id: i64, ordered: i32, received: i32, cost: &str| PoLine {
+            id: product_id,
+            purchase_order_id: 1,
+            product_id,
+            product_name: format!("P{product_id}"),
+            ordered_quantity: ordered,
+            received_quantity: received,
+            unit_cost: Decimal::from_str(cost).unwrap(),
+        };
+        let po = PurchaseOrder {
+            row: PoRow {
+                id: 1,
+                supplier_id: 2,
+                supplier_name: "Nordic".into(),
+                lead_time_days: 3,
+                status: PurchaseOrderStatus::PartiallyReceived,
+                note: None,
+                created_by: "admin".into(),
+                version: 4,
+                created_at: at("2026-11-10T12:00:00"),
+                updated_at: at("2026-11-11T12:00:00"),
+                submitted_at: Some(at("2026-11-10T13:00:00")),
+                expected_at: Some(at("2026-11-13T13:00:00")),
+                received_at: None,
+                cancelled_at: None,
+            },
+            lines: vec![line(1, 10, 4, "2.50"), line(2, 3, 3, "0.10")],
+        };
+        let body = serde_json::to_value(dto(&po)).unwrap();
+        assert_eq!(body["totalCost"].to_string(), "25.30");
+        assert_eq!(body["lines"][0]["lineTotal"].to_string(), "25.00");
+        assert_eq!(body["lines"][0]["outstandingQuantity"], 6);
+        assert_eq!(body["lines"][1]["outstandingQuantity"], 0);
+        assert_eq!(body["status"], "PARTIALLY_RECEIVED");
+        assert_eq!(body["expectedAt"], "2026-11-13T13:00:00");
+        assert!(body["receivedAt"].is_null());
+        assert_eq!(not_found().message(), "Purchase order not found");
+        let supplier = supplier_dto(SupplierRow {
+            id: 2,
+            name: "Nordic".into(),
+            email: "orders@nordic.example".into(),
+            lead_time_days: 3,
+            created_at: at("2026-11-10T12:00:00"),
+        });
+        assert_eq!(
+            serde_json::to_value(supplier).unwrap(),
+            serde_json::json!({"id": 2, "name": "Nordic", "email": "orders@nordic.example",
+                "leadTimeDays": 3, "createdAt": "2026-11-10T12:00:00"})
+        );
+    }
 }
