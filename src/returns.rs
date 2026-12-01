@@ -256,7 +256,7 @@ struct Return {
     items: Vec<ItemRow>,
 }
 
-/// Rounds half-up to two decimals and keeps two decimals (`setScale(2, HALF_UP)`).
+/// Rounds half away from zero to two decimals and keeps two decimals.
 #[must_use]
 pub fn scale2(value: Decimal) -> Decimal {
     let mut rounded = value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);

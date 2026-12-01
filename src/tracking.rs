@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn scan_texts_are_deterministic() {
-        // "1234567890".hashCode() = -2054162789: floorMod(.., 6) = 1 (Krakow), abs % 5 = 4.
+        // string_hash("1234567890") = -2054162789: modulo 6 is 1 (Krakow), abs % 5 = 4.
         assert_eq!(city("1234567890"), "Krakow");
         assert!(!fails_first_attempt("1234567890"));
         let (location, description) =
@@ -671,17 +671,17 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), CITIES.len());
         assert_eq!(city("1234567890"), city("1234567890"));
-        // "".hashCode() = 0.
+        // string_hash("") = 0.
         assert_eq!(city(""), "Warsaw");
     }
 
     #[test]
     fn the_most_negative_hash_neither_panics_nor_fails_the_first_attempt() {
-        // "polygenelubricants".hashCode() is Integer.MIN_VALUE: floorMod(.., 6) = 4 and
-        // Math.abs(MIN_VALUE) % 5 = -3.
+        // string_hash("polygenelubricants") is i32::MIN: modulo 6 is 4 and its wrapping
+        // absolute value % 5 = -3.
         assert_eq!(city("polygenelubricants"), "Poznan");
         assert!(!fails_first_attempt("polygenelubricants"));
-        // "".hashCode() = 0 and 0 % 5 == 0.
+        // string_hash("") = 0 and 0 % 5 == 0.
         assert!(fails_first_attempt(""));
     }
 

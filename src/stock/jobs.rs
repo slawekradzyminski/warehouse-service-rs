@@ -424,7 +424,7 @@ fn number_as_long(value: &Value) -> Option<i64> {
         Value::Number(number) => number.as_i64().or_else(|| {
             #[expect(
                 clippy::cast_possible_truncation,
-                reason = "Number.longValue() truncates too"
+                reason = "a fractional id is truncated towards zero"
             )]
             number.as_f64().map(|f| f as i64)
         }),
@@ -469,7 +469,7 @@ pub fn parse_restore(event: &FeedEvent) -> ApiResult<StockRestore> {
         }
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "in range, checked above; intValue() truncates"
+            reason = "in range, checked above; a fraction is truncated"
         )]
         let quantity = quantity as i32;
         let total =
