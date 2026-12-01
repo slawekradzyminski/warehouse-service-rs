@@ -1,10 +1,10 @@
-//! JSON and identifier formats that must match what Jackson and the JDK produce.
+//! JSON date-time and identifier formats that are part of the wire contract and of stored data.
 
 use chrono::{DateTime, NaiveDateTime, Timelike};
 use md5::{Digest, Md5};
 use uuid::Uuid;
 
-/// `LocalDateTime` as Jackson writes it (`ISO_LOCAL_DATE_TIME`): seconds always, fraction
+/// A zone-less ISO-8601 date-time: seconds always, fraction
 /// digits only as needed (`2026-11-10T12:00:00`, `2026-11-10T12:00:00.12345`).
 #[must_use]
 pub fn format_local_date_time(value: NaiveDateTime) -> String {
@@ -17,7 +17,7 @@ pub fn format_local_date_time(value: NaiveDateTime) -> String {
     format!("{base}.{}", fraction.trim_end_matches('0'))
 }
 
-/// Parses a date-time the way Jackson's lenient `LocalDateTime` deserializer does: an ISO
+/// Parses a date-time leniently: an ISO
 /// local date-time with optional seconds and fraction; a trailing `Z` or offset is converted
 /// to UTC.
 #[must_use]
@@ -33,7 +33,8 @@ pub fn parse_local_date_time(text: &str) -> Option<NaiveDateTime> {
         .map(|value| value.naive_utc())
 }
 
-/// `UUID.nameUUIDFromBytes`: the MD5 of the bytes as a version 3 UUID (no namespace).
+/// A name-based UUID: the MD5 of the bytes as a version 3 UUID (no namespace). Stored request
+/// ids (`refund-<id>`, ...) are derived with it, so it must stay stable.
 #[must_use]
 pub fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
     let mut hash: [u8; 16] = Md5::digest(bytes).into();
@@ -42,9 +43,11 @@ pub fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
     Uuid::from_bytes(hash)
 }
 
-/// Java's `String.hashCode()` over UTF-16 code units.
+/// The polynomial string hash `s[0]*31^(n-1) + ... + s[n-1]` over UTF-16 code units, wrapping
+/// at 32 bits. Simulated tracking (city, failed first attempt), validation field order and the
+/// migration lock key depend on its exact values.
 #[must_use]
-pub fn java_hash_code(text: &str) -> i32 {
+pub fn string_hash(text: &str) -> i32 {
     text.encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     })
@@ -103,7 +106,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn date_times_print_like_jackson() {
+    fn date_times_print_seconds_and_only_the_needed_fraction_digits() {
         let at = |text: &str| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap();
         assert_eq!(
             format_local_date_time(at("2026-11-10T12:00:00")),
@@ -131,8 +134,8 @@ mod tests {
     }
 
     #[test]
-    fn name_uuids_match_the_jdk() {
-        // UUID.nameUUIDFromBytes("refund-1".getBytes(UTF_8)) in the JDK.
+    fn name_uuids_match_the_stored_reference() {
+        // The id already stored for "refund-1"; it must never change.
         assert_eq!(
             name_uuid_from_bytes(b"refund-1").to_string(),
             "b17c1d24-068c-32b9-8ce8-36bb72a615e1"
@@ -152,10 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn hash_codes_match_java() {
-        assert_eq!(java_hash_code(""), 0);
-        assert_eq!(java_hash_code("abc"), 96354);
-        assert_eq!(java_hash_code("1234567890"), -2_054_162_789);
+    fn hash_codes_match_reference_values() {
+        assert_eq!(string_hash(""), 0);
+        assert_eq!(string_hash("abc"), 96354);
+        assert_eq!(string_hash("1234567890"), -2_054_162_789);
     }
 
     fn at(text: &str) -> NaiveDateTime {
@@ -218,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn serde_helpers_write_jackson_format_and_read_leniently() {
+    fn serde_helpers_write_the_wire_format_and_read_leniently() {
         let value = Stamped {
             at: at("2026-11-10T12:00:00.500"),
             maybe: None,
@@ -250,10 +253,10 @@ mod tests {
 
     #[test]
     fn hash_codes_use_utf16_units_and_wrap_on_overflow() {
-        assert_eq!(java_hash_code("a"), 97);
-        assert_eq!(java_hash_code("ä"), 228);
+        assert_eq!(string_hash("a"), 97);
+        assert_eq!(string_hash("ä"), 228);
         // U+1F600 is the surrogate pair D83D DE00: 0xD83D * 31 + 0xDE00.
-        assert_eq!(java_hash_code("😀"), 0xD83D * 31 + 0xDE00);
-        assert_eq!(java_hash_code("polygenelubricants"), i32::MIN);
+        assert_eq!(string_hash("😀"), 0xD83D * 31 + 0xDE00);
+        assert_eq!(string_hash("polygenelubricants"), i32::MIN);
     }
 }

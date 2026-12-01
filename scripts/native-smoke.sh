@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Ported unchanged from the Java warehouse-service (scripts/native-smoke.sh at v1.8.1): the
-# Rust image must pass the same contract checks as the Java native image.
 # Boots the warehouse-service image against a real Postgres and checks that the
-# native binary migrates the schema, seeds demo data (suppliers, location stocking),
+# binary migrates the schema, seeds demo data (suppliers, location stocking),
 # serves the warehouse locations and parcel views, validates backend-style
 # RS256 JWTs against a JWKS, consumes the event feed, propagates correlation ids
 # (X-Request-Id / traceparent, ECS JSON logs), imports and serves the stock ledger
@@ -14,7 +12,7 @@
 # export (/internal/v1/inventory/export), the level push (/internal/v1/inventory/levels)
 # and the reaper's order lookup (/internal/v1/orders/by-reservation/{id}, always 404);
 # the other checks only touch endpoints answered from the service's database.
-#   scripts/native-smoke.sh warehouse-service:native
+#   scripts/native-smoke.sh warehouse-service-rs:local
 set -euo pipefail
 
 IMAGE="${1:?usage: native-smoke.sh IMAGE}"
@@ -68,7 +66,7 @@ case "$QUERY_STRING" in
 esac
 FEED
 chmod 755 "$WORK/www/cgi-bin/events"
-# The backend's former ledger: product 501 with two movements (ids 41 and 42 are kept by the import).
+# The backend's ledger export: product 501 with two movements (ids 41 and 42 are kept by the import).
 cat > "$WORK/www/cgi-bin/export" <<'EXPORT'
 #!/bin/sh
 echo "$QUERY_STRING" >> /tmp/export-queries
@@ -186,7 +184,7 @@ expect "tampered token" "$(status_of -H "Authorization: Bearer $(token ROLE_ADMI
 expect "HMAC token signed with the public modulus" "$(status_of -H "Authorization: Bearer $(hmac_token)" "$base/api/v1/admin/suppliers")" 401
 created=$(curl -sf -X POST -H "Authorization: Bearer $(token ROLE_ADMIN)" -H 'Content-Type: application/json' \
   -d '{"name":"Smoke Supply","email":"smoke@supply.test","leadTimeDays":3}' "$base/api/v1/admin/suppliers")
-grep -q 'Smoke Supply' <<< "$created" && echo "PASS create supplier (JPA write in native image)"
+grep -q 'Smoke Supply' <<< "$created" && echo "PASS create supplier (database write)"
 expect "public tracking of an unknown number (V3 schema, no token)" \
   "$(status_of "$base/api/v1/tracking/1234567890")" 404
 locations=$(curl -sf -H "Authorization: Bearer $(token ROLE_WAREHOUSE)" "$base/api/v1/warehouse/locations")
@@ -195,7 +193,7 @@ grep -q '"name":"Krakow Central"' <<< "$locations" && grep -q '"primaryCategorie
   || { echo "FAIL locations: $locations" >&2; exit 1; }
 deactivated=$(curl -sf -X PUT -H "Authorization: Bearer $(token ROLE_ADMIN)" -H 'Content-Type: application/json' \
   -d '{"active":false}' "$base/api/v1/warehouse/locations/gdn")
-grep -q '"code":"GDN"' <<< "$deactivated" && grep -q '"active":false' <<< "$deactivated" && echo "PASS deactivate a location (JPA write, request binding)" \
+grep -q '"code":"GDN"' <<< "$deactivated" && grep -q '"active":false' <<< "$deactivated" && echo "PASS deactivate a location (database write, request binding)" \
   || { echo "FAIL deactivate: $deactivated" >&2; exit 1; }
 
 psql_value() { docker exec "$RUN_ID-db" psql -U warehouse -d warehouse -tAc "$1"; }
@@ -285,7 +283,7 @@ reservation=$(new_uuid)
 reserve_body="{\"reservationId\":\"$reservation\",\"username\":\"smoke\",\"lines\":[{\"productId\":$PRODUCT,\"quantity\":2}]}"
 reserved=$(stock -X POST -d "$reserve_body" "$base/internal/v1/stock/reservations")
 [[ "$reserved" == "{\"reservationId\":\"$reservation\",\"lines\":[{\"productId\":501,\"quantityAfter\":6,\"ledgerVersion\":3}]}" ]] \
-  && echo "PASS reserve (JPA lock and insert, record binding)" || { echo "FAIL reserve: $reserved" >&2; exit 1; }
+  && echo "PASS reserve (row lock and insert, request binding)" || { echo "FAIL reserve: $reserved" >&2; exit 1; }
 expect "confirm" "$(stock_status -X POST -d '{"orderId":4242}' "$base/internal/v1/stock/reservations/$reservation/confirm")" 200
 # JSON bodies go through variables: inline in "$(...)" bash would brace-expand them.
 too_many="{\"reservationId\":\"$(new_uuid)\",\"username\":\"smoke\",\"lines\":[{\"productId\":$PRODUCT,\"quantity\":99}]}"

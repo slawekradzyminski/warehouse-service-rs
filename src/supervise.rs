@@ -4,8 +4,7 @@
 //!
 //! Unlike payment-service-rs's `forever`, a supervised task that returns normally is done and
 //! not started again: the stock ledger import ends once the ledger is ready. Scheduled jobs
-//! (`every` in the crate root) keep their fixed delay after a panic, as a failed Spring
-//! `@Scheduled` run does.
+//! (`every` in the crate root) log a panicking run and keep their fixed delay.
 
 use std::any::Any;
 use std::future::Future;

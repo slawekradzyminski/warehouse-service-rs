@@ -256,7 +256,7 @@ struct Return {
     items: Vec<ItemRow>,
 }
 
-/// Rounds half-up to two decimals and keeps two decimals (`setScale(2, HALF_UP)`).
+/// Rounds half away from zero to two decimals and keeps two decimals.
 #[must_use]
 pub fn scale2(value: Decimal) -> Decimal {
     let mut rounded = value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
@@ -357,10 +357,10 @@ fn require(row: &ReturnRow, action: &str, expected: ReturnStatus) -> ApiResult<(
 /// Opens a return for the caller's DELIVERED order, under the order lock.
 ///
 /// # Errors
-/// 400/404/409/503 as listed in PORTING.md.
+/// 400/404/409/503 as listed in README.md.
 #[expect(
     clippy::too_many_lines,
-    reason = "mirrors the Java service's create method: validate, lock, mirror, persist in one transaction"
+    reason = "validate, lock, mirror and persist in one transaction"
 )]
 pub async fn create(
     state: &AppState,
@@ -468,7 +468,7 @@ pub async fn create(
                 item_condition: None,
             });
         }
-        // The in-memory entity: decimals keep the backend's scale, as Hibernate returns them.
+        // The response keeps the backend's decimal scale for the amounts it just received.
         let mut row = row;
         row.order_total_amount = order.total_amount.unwrap_or(row.order_total_amount);
         row.order_subtotal_amount = order.subtotal_amount;
@@ -761,7 +761,7 @@ pub async fn receive(
             }
             let mut first_of_product = HashSet::new();
             for item in &mut entity.items {
-                // Only the first item per product is in the Java map (merge keeps the first).
+                // A product's condition applies to its first item only.
                 if first_of_product.insert(item.product_id) {
                     item.item_condition = by_product.get(&item.product_id).copied();
                     sqlx::query("UPDATE return_items SET item_condition = $2 WHERE id = $1")

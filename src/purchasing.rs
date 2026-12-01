@@ -29,8 +29,8 @@ pub struct SupplierRequest {
     pub lead_time_days: Option<i32>,
 }
 
-/// Hibernate Validator's `@Email`: a local part and a domain, no whitespace (an empty string
-/// is valid; `@NotBlank` reports it).
+/// A local part and a domain, no whitespace (an empty string passes here; the not-blank rule
+/// reports it).
 fn valid_email(email: &str) -> bool {
     if email.is_empty() {
         return true;
@@ -60,7 +60,7 @@ impl SupplierRequest {
     pub fn validate(&self) -> ApiResult<()> {
         let mut errors = Errors::new();
         let name = self.name.as_deref();
-        // Both rules fail for "": the Java service reports the size rule (observed).
+        // Both rules fail for "": the size rule is reported.
         rules::not_blank(&mut errors, "name", name, "Supplier name is required");
         if name.is_some_and(|n| !(2..=120).contains(&n.encode_utf16().count())) {
             errors.push((
@@ -164,7 +164,7 @@ impl PurchaseOrderRequest {
                 match line.unit_cost {
                     None => errors.push((field("unitCost"), "Unit cost is required".into())),
                     Some(cost) => {
-                        // When both fail, the Java service reports the minimum (observed).
+                        // When both fail, the minimum is reported.
                         if !digits_within(cost, 8, 2) {
                             errors.push((
                                 field("unitCost"),
@@ -698,7 +698,7 @@ async fn insert_lines(
         .bind(unit_cost)
         .fetch_one(&mut *conn)
         .await?;
-        // The in-memory line keeps the request's scale, as Hibernate returns it.
+        // The response echoes the request's decimal scale for the line just written.
         stored.push(PoLine {
             id,
             purchase_order_id,

@@ -1,5 +1,5 @@
-//! The service clock: zone-less UTC date-times with microsecond precision, like the Java
-//! service's `Clock.tick(..., 1 µs)` in a UTC container. Tests move it forward with
+//! The service clock: zone-less UTC date-times with microsecond precision (the precision of
+//! PostgreSQL `timestamp` columns). Tests move it forward with
 //! [`Clock::advance`] instead of sleeping.
 
 use std::sync::atomic::{AtomicI64, Ordering};

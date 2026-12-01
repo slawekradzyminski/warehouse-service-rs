@@ -3,7 +3,7 @@ name = "warehouse-service-rs"
 version = "1.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Rust port of warehouse-service (learning project)"
+description = "Warehouse service of the Awesome Testing stack (learning project)"
 repository = "https://github.com/slawekradzyminski/warehouse-service-rs"
 publish = false
 

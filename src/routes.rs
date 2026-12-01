@@ -1,8 +1,8 @@
 //! The HTTP API: routes, request bodies with their bean-validation rules, and the handlers.
 //!
 //! Handlers bind the path, query and body first (400 on failure), validate the body (400
-//! with the field map), and only then check the caller's role (403), the order in which
-//! Spring MVC resolves arguments before `@PreAuthorize` runs.
+//! with the field map), and only then check the caller's role (403): a malformed body is 400
+//! whoever sends it.
 
 use axum::Router;
 use axum::extract::{Path, Request, State};
@@ -111,7 +111,7 @@ fn location_code_pattern(value: &str) -> bool {
     (1..=8).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// The Java service's public and internal routes.
+/// The public and internal routes.
 pub fn router(state: AppState) -> Router {
     let warehouse = Router::new()
         .route("/queue", get(queue))
@@ -203,7 +203,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// A panicking handler answers the Spring Boot 500 page (filled in by the outer error-page
+/// A panicking handler answers the 500 error page (filled in by the outer error-page
 /// layer) instead of dropping the connection; the panic hook has logged it already.
 fn catch_panics() -> CatchPanicLayer<fn(Box<dyn Any + Send + 'static>) -> Response> {
     CatchPanicLayer::custom(panic_response as fn(Box<dyn Any + Send + 'static>) -> Response)
@@ -809,8 +809,7 @@ async fn movements(State(state): State<AppState>, query: QueryParams) -> Reply {
     ok(&stock::service::movements(&state, product_id, page, size).await?)
 }
 
-/// `servers[0].url` of the `OpenAPI` document, from the gateway's forwarded headers
-/// (`SpringDocProxyConfig`).
+/// `servers[0].url` of the `OpenAPI` document, from the gateway's forwarded headers.
 #[must_use]
 pub fn server_base_url(headers: &HeaderMap) -> String {
     let first = |name: &str| {
@@ -859,7 +858,7 @@ pub fn server_base_url(headers: &HeaderMap) -> String {
     }
 }
 
-/// The `OpenAPI` document (the Java service's springdoc output) with this request's server URL.
+/// The checked-in `OpenAPI` document with this request's server URL.
 pub async fn api_docs(headers: HeaderMap) -> Response {
     let mut document: Value =
         serde_json::from_str(include_str!("../openapi.json")).unwrap_or_else(|_| json!({}));

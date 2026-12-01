@@ -14,7 +14,7 @@ use crate::error::{ApiError, ApiResult, TxError, TxResult};
 use crate::fulfilment::deferred;
 use crate::fulfilment::service::{self, lock_order_of, normalise_tracking_number};
 use crate::fulfilment::store::{self, Shipment, ShipmentDto};
-use crate::json::{java_hash_code, ldt, ldt_opt};
+use crate::json::{ldt, ldt_opt, string_hash};
 use crate::notifications;
 
 /// `lastActor` of a parcel delivered by the simulated carrier.
@@ -53,17 +53,17 @@ fn transit_days(carrier: Carrier) -> i64 {
     }
 }
 
-/// The delivery city, derived from the tracking number (`floorMod(hashCode, 6)`).
+/// The delivery city, derived from the tracking number (`string_hash` modulo 6, never negative).
 #[must_use]
 pub fn city(tracking_number: &str) -> &'static str {
-    let index = java_hash_code(tracking_number).rem_euclid(6);
+    let index = string_hash(tracking_number).rem_euclid(6);
     CITIES[usize::try_from(index).unwrap_or(0)]
 }
 
-/// `Math.abs(trackingNumber.hashCode()) % 5 == 0`.
+/// True when the wrapping absolute value of the tracking number's `string_hash` is a multiple of 5.
 #[must_use]
 pub fn fails_first_attempt(tracking_number: &str) -> bool {
-    java_hash_code(tracking_number).wrapping_abs() % 5 == 0
+    string_hash(tracking_number).wrapping_abs() % 5 == 0
 }
 
 /// The status of the next scan after `history` (oldest first); `None` once delivered.
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn scan_texts_are_deterministic() {
-        // "1234567890".hashCode() = -2054162789: floorMod(.., 6) = 1 (Krakow), abs % 5 = 4.
+        // string_hash("1234567890") = -2054162789: modulo 6 is 1 (Krakow), abs % 5 = 4.
         assert_eq!(city("1234567890"), "Krakow");
         assert!(!fails_first_attempt("1234567890"));
         let (location, description) =
@@ -671,17 +671,17 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), CITIES.len());
         assert_eq!(city("1234567890"), city("1234567890"));
-        // "".hashCode() = 0.
+        // string_hash("") = 0.
         assert_eq!(city(""), "Warsaw");
     }
 
     #[test]
     fn the_most_negative_hash_neither_panics_nor_fails_the_first_attempt() {
-        // "polygenelubricants".hashCode() is Integer.MIN_VALUE: floorMod(.., 6) = 4 and
-        // Math.abs(MIN_VALUE) % 5 = -3.
+        // string_hash("polygenelubricants") is i32::MIN: modulo 6 is 4 and its wrapping
+        // absolute value % 5 = -3.
         assert_eq!(city("polygenelubricants"), "Poznan");
         assert!(!fails_first_attempt("polygenelubricants"));
-        // "".hashCode() = 0 and 0 % 5 == 0.
+        // string_hash("") = 0 and 0 % 5 == 0.
         assert!(fails_first_attempt(""));
     }
 

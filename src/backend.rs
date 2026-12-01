@@ -228,7 +228,7 @@ impl FeedEvent {
     }
 }
 
-/// An `Instant` (`2026-11-15T10:00:00.000Z`); an unparsable value fails the event like Jackson.
+/// An `Instant` (`2026-11-15T10:00:00.000Z`); an unparsable value fails the event.
 fn instant<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, D::Error> {

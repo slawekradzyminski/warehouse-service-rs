@@ -1,5 +1,8 @@
-//! Configuration from the same environment variables, profiles and defaults as the Java
-//! service's `application*.yml` (see PORTING.md, section 8).
+//! Configuration from environment variables and profiles (see README.md, "Configuration").
+//!
+//! Several names (`SPRING_PROFILES_ACTIVE`, `SPRING_DATASOURCE_*`, `SPRING_ARTEMIS_*`) are kept
+//! for compatibility with existing deployments; the duration and boolean spellings they accept
+//! are part of that contract.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -64,7 +67,7 @@ pub struct TracingConfig {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "one switch per job, as in application.yml"
+    reason = "one on/off switch per background job"
 )]
 pub struct Config {
     pub port: u16,
@@ -97,7 +100,7 @@ pub struct Config {
     pub tracing: TracingConfig,
 }
 
-/// The database schema: Flyway's `schemas` and Hibernate's `default_schema` are fixed to it.
+/// The database schema; migrations and queries use it.
 pub const SCHEMA: &str = "warehouse";
 
 struct Env<'a> {
@@ -142,7 +145,7 @@ impl Config {
     /// Reads the configuration from the process environment.
     ///
     /// # Errors
-    /// A missing required value or an unparsable one, as Spring would fail at start-up.
+    /// A missing required value or an unparsable one: start-up fails.
     pub fn from_env() -> Result<Self, String> {
         Self::from_vars(&std::env::vars().collect())
     }
@@ -153,7 +156,7 @@ impl Config {
     /// See [`Config::from_env`].
     #[expect(
         clippy::too_many_lines,
-        reason = "one block per application.yml section, read in the same order"
+        reason = "one block per configuration area, read in order"
     )]
     pub fn from_vars(vars: &HashMap<String, String>) -> Result<Self, String> {
         let env = Env { vars };
@@ -345,7 +348,7 @@ fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), 
     }
 }
 
-/// Spring's duration formats: ISO-8601 (`PT5S`, `PT0.5S`, `P1D`), the simple form
+/// Duration formats: ISO-8601 (`PT5S`, `PT0.5S`, `P1D`), the simple form
 /// (`10s`, `500ms`, `2m`, `1h`, `1d`, `10us`, `10ns`) or plain milliseconds.
 #[must_use]
 pub fn parse_duration(text: &str) -> Option<Duration> {
@@ -406,7 +409,7 @@ fn parse_iso_duration(text: &str) -> Option<Duration> {
     (seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
 }
 
-/// Spring's boolean conversion: true/on/yes/1 and false/off/no/0.
+/// Boolean spellings: true/on/yes/1 and false/off/no/0.
 fn parse_bool(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
         "true" | "on" | "yes" | "1" => Some(true),
@@ -440,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_the_java_service() {
+    fn defaults_suit_a_local_run() {
         let config = Config::from_vars(&vars(&[])).unwrap();
         assert_eq!(config.port, 4003);
         assert_eq!(config.database.host, "localhost");
@@ -561,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_accept_spring_spellings() {
+    fn booleans_accept_on_off_yes_no_and_digits() {
         for text in ["true", "TRUE", " on ", "yes", "1"] {
             assert_eq!(parse_bool(text), Some(true), "{text:?}");
         }

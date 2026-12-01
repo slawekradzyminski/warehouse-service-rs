@@ -160,7 +160,7 @@ async fn create_parcels(
 /// failed with 503 but reached the backend creates its parcels.
 ///
 /// # Errors
-/// 404/409/503 as described in PORTING.md.
+/// 404/409/503 as described in README.md.
 pub async fn create(state: &AppState, order_id: i64, actor: &str) -> ApiResult<ShipmentDto> {
     let order = state.backend.get_order(order_id).await?;
     if order.status != Some(OrderStatus::Paid) {
@@ -526,7 +526,7 @@ async fn mirror(
 /// Validates, mirrors, applies and saves one parcel transition.
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors the Java service's transition method one to one"
+    reason = "one transition: validate, mirror to the backend, apply and save"
 )]
 pub async fn transition(
     state: &AppState,

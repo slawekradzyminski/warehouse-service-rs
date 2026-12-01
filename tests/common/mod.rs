@@ -1,7 +1,6 @@
 //! Test harness: a disposable PostgreSQL (one Docker container per test process, one database
 //! per test), an in-process fake of the backend's internal API and the service's router on a
-//! random port. Scheduled jobs do not run; tests drive them explicitly, as the Java flow
-//! tests do.
+//! random port. Scheduled jobs do not run; tests drive them explicitly.
 
 #![allow(dead_code)] // every test binary uses a different part of the harness
 

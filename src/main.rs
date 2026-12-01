@@ -16,8 +16,8 @@ fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         return healthcheck();
     }
-    // The stack's Compose files pass JVM options (`command: ["-Xmx64m"]`); they mean nothing
-    // here, so every other argument is ignored.
+    // Older Compose files pass `command: ["-Xmx64m"]`; every argument other than
+    // `healthcheck` is ignored so they keep working.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

@@ -110,7 +110,7 @@ fn order_id(event: &FeedEvent) -> ApiResult<i64> {
             .or_else(|| {
                 #[expect(
                     clippy::cast_possible_truncation,
-                    reason = "Number.longValue() truncates too"
+                    reason = "a fractional id is truncated towards zero"
                 )]
                 number.as_f64().map(|f| f as i64)
             })
@@ -694,7 +694,7 @@ mod tests {
     use axum::http::StatusCode;
 
     #[test]
-    fn failures_are_classified_like_the_java_service() {
+    fn failures_are_classified_as_poison_or_infrastructure() {
         assert_eq!(
             classify(&ApiError::IllegalArgument("x".into())),
             FailureKind::Poison

@@ -34,7 +34,7 @@ const ORDER_CANCELLATION: &str = "Order cancellation";
 /// A backend or database failure (the caller retries with backoff).
 #[expect(
     clippy::too_many_lines,
-    reason = "mirrors the Java ledger import step by step"
+    reason = "the ledger import reads best as one sequence of steps"
 )]
 pub async fn import_ledger(state: &AppState) -> ApiResult<usize> {
     if has_data(&mut *state.pool.acquire().await?).await? {
@@ -424,7 +424,7 @@ fn number_as_long(value: &Value) -> Option<i64> {
         Value::Number(number) => number.as_i64().or_else(|| {
             #[expect(
                 clippy::cast_possible_truncation,
-                reason = "Number.longValue() truncates too"
+                reason = "a fractional id is truncated towards zero"
             )]
             number.as_f64().map(|f| f as i64)
         }),
@@ -469,7 +469,7 @@ pub fn parse_restore(event: &FeedEvent) -> ApiResult<StockRestore> {
         }
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "in range, checked above; intValue() truncates"
+            reason = "in range, checked above; a fraction is truncated"
         )]
         let quantity = quantity as i32;
         let total =

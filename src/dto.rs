@@ -21,7 +21,7 @@ pub struct PageDto<T> {
 }
 
 impl<T> PageDto<T> {
-    /// A Spring `Page`: `totalPages` is `ceil(total / size)`.
+    /// One page of results (the page shape clients expect): `totalPages` is `ceil(total / size)`.
     #[must_use]
     pub fn new(content: Vec<T>, page: i64, size: i64, total: i64) -> Self {
         let total_pages = if size > 0 {

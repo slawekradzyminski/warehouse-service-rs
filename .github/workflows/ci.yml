@@ -39,5 +39,5 @@ jobs:
       - name: Build runtime image
         run: docker build --tag warehouse-service-rs:ci .
       - name: Smoke the image against Postgres and a stub backend
-        # The same contract checks as the Java service's scripts/native-smoke.sh.
+        # Contract checks: migrations, auth, event feed, stock ledger, health, metrics, tracing.
         run: ./scripts/native-smoke.sh warehouse-service-rs:ci

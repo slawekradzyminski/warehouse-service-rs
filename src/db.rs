@@ -1,11 +1,10 @@
 //! The PostgreSQL pool and a Flyway-compatible migrator.
 //!
-//! The Java service migrates with Flyway and records each migration in
-//! `warehouse.flyway_schema_history`. Running the very same scripts through `sqlx migrate`
-//! would keep a different history table and re-run `V1` on a database the Java service already
-//! migrated, so this module reproduces what Flyway does on PostgreSQL instead: the history table,
-//! the schema-creation marker, Flyway's CRC32 checksums and a validation of the applied ones. A
-//! database can then move between the two implementations in both directions.
+//! Existing databases record their migrations in `warehouse.flyway_schema_history`, Flyway's
+//! history table. `sqlx migrate` would keep a different table and re-run `V1` on them, so this
+//! module keeps Flyway's format on PostgreSQL: the history table, the schema-creation marker,
+//! Flyway's CRC32 checksums and a validation of the applied ones. Flyway itself can still read
+//! and validate a database migrated here.
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
 
 use crate::config::{DatabaseConfig, SCHEMA};
-use crate::json::java_hash_code;
+use crate::json::string_hash;
 
 /// One versioned migration (`V<version>__<description>.sql`).
 pub struct Migration {
@@ -32,7 +31,7 @@ macro_rules! migration {
     };
 }
 
-/// The Java service's migrations, unchanged.
+/// The schema migrations. Applied scripts are checksummed, so never edit one.
 pub const MIGRATIONS: &[Migration] = &[
     migration!("1", "V1__warehouse_schema.sql"),
     migration!("2", "V2__notification_outbox_and_order_locks.sql"),
@@ -139,7 +138,7 @@ pub enum MigrationError {
 
 /// Flyway's advisory lock number for the history table.
 fn lock_number() -> i64 {
-    77_431_708_279_161 + i64::from(java_hash_code(&format!("\"{SCHEMA}\".\"{HISTORY}\"")))
+    77_431_708_279_161 + i64::from(string_hash(&format!("\"{SCHEMA}\".\"{HISTORY}\"")))
 }
 
 /// Applies the pending migrations, like `flyway migrate` with `createSchemas` and `validate`.
@@ -331,7 +330,7 @@ mod tests {
 
     #[test]
     fn checksums_match_flyway() {
-        // CRC32 over the lines without their breaks, as Flyway computes it (checked with the JDK).
+        // CRC32 over the lines without their breaks, as Flyway computes it.
         let expected = [
             869_533_175,
             584_402_543,

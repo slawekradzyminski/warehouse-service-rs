@@ -37,7 +37,7 @@ impl Principal {
         self.roles.iter().any(|role| role == ROLE_ADMIN)
     }
 
-    /// `@PreAuthorize("hasAnyRole(...)")`: 403 "Access denied" without one of the roles.
+    /// 403 "Access denied" without one of the roles.
     ///
     /// # Errors
     /// 403 when the caller has none of the roles.
@@ -262,7 +262,7 @@ fn constant_time_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
         == 0
 }
 
-/// Paths that need no token (`permitAll` in the Java filter chain).
+/// Paths that need no token.
 #[must_use]
 pub fn is_public(method: &Method, path: &str) -> bool {
     path == "/v3/api-docs"
@@ -283,7 +283,8 @@ pub fn is_stock_api(path: &str) -> bool {
     path == "/internal/v1/stock" || path.starts_with("/internal/v1/stock/")
 }
 
-/// The two security chains of the Java service.
+/// The two security chains: the backend's service token on `/internal/v1/stock/**`, the
+/// user's JWT everywhere else.
 pub async fn security(
     State(state): State<crate::AppState>,
     mut request: Request,
@@ -355,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn public_paths_match_the_java_filter_chain() {
+    fn public_paths_are_health_docs_metrics_and_tracking() {
         assert!(is_public(&Method::GET, "/actuator/health"));
         assert!(is_public(&Method::POST, "/actuator/health/readiness"));
         assert!(is_public(&Method::GET, "/v3/api-docs/swagger-config"));
