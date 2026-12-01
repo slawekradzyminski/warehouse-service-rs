@@ -311,4 +311,132 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn keys_are_trimmed_and_lower_cased() {
+        assert_eq!(key(Some("  Home & Kitchen ")), "home & kitchen");
+        assert_eq!(key(Some("ŻYWNOŚĆ")), "żywność");
+        assert_eq!(key(None), "");
+        assert_eq!(key(Some("   ")), "");
+    }
+
+    #[test]
+    fn roles_fall_back_to_the_wildcard_and_absent_rows_stock_nothing() {
+        let krk = location("KRK", 1, true, &[("*", Primary), ("Books", Backup)]);
+        assert_eq!(krk.role_for(Some("books")), Some(Backup));
+        assert_eq!(krk.role_for(Some("Garden")), Some(Primary));
+        assert_eq!(krk.role_for(None), Some(Primary));
+        let books_only = location("BKS", 1, true, &[("Books", Primary)]);
+        assert!(books_only.stocks(Some(" BOOKS ")));
+        assert!(!books_only.stocks(Some("Garden")));
+        assert!(!books_only.stocks(None));
+    }
+
+    #[test]
+    fn allocation_failures_name_the_category() {
+        let books_only = vec![location("BKS", 1, true, &[("Books", Primary)])];
+        let error = allocate(&[line(1, "Garden", 1)], &books_only).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "No active warehouse location stocks Garden"
+        );
+        let uncategorised = Line {
+            category: None,
+            ..line(2, "", 1)
+        };
+        let error = allocate(&[uncategorised], &books_only).unwrap_err();
+        assert_eq!(error.message(), "No active warehouse location stocks null");
+        let error = allocate(&[line(1, "Books", 1)], &[]).unwrap_err();
+        assert!(error.is_status(axum::http::StatusCode::CONFLICT));
+    }
+
+    #[test]
+    fn every_line_is_allocated_exactly_once() {
+        let locations = vec![
+            location("A", 1, true, &[("Books", Primary)]),
+            location("B", 2, true, &[("Toys", Primary), ("Books", Backup)]),
+            location("C", 3, true, &[("Garden", Backup)]),
+        ];
+        let lines = [
+            line(1, "Books", 1),
+            line(2, "Toys", 2),
+            line(3, "Garden", 3),
+            line(4, "Books", 4),
+        ];
+        let allocation = allocate(&lines, &locations).unwrap();
+        assert_eq!(
+            codes(&allocation),
+            [("A", vec![1, 4]), ("B", vec![2]), ("C", vec![3])]
+        );
+        let total: usize = allocation.iter().map(|(_, lines)| lines.len()).sum();
+        assert_eq!(total, lines.len());
+    }
+
+    #[test]
+    fn alternatives_respect_exclusion_activity_and_eligibility() {
+        let locations = vec![
+            location("A", 1, true, &[("*", Primary)]),
+            location("B", 2, false, &[("*", Primary)]),
+            location("C", 3, true, &[("*", Backup)]),
+        ];
+        let books = [Some("Books".to_owned())];
+        assert_eq!(
+            alternative(&books, "A", &locations, |_| true, |_| false).as_deref(),
+            Some("C")
+        );
+        assert_eq!(
+            alternative(&books, "A", &locations, |code| code != "C", |_| false),
+            None
+        );
+        assert_eq!(
+            alternative(&books, "Z", &locations, |_| true, |_| false).as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            alternative(&[], "A", &locations, |_| true, |_| false).as_deref(),
+            Some("C"),
+            "no categories: any other active location"
+        );
+    }
+
+    #[test]
+    fn order_items_are_merged_by_product_in_first_appearance_order() {
+        let order: Order = serde_json::from_str(
+            r#"{"id": 1, "items": [
+                {"productId": 2, "productName": "Clean Code", "category": "Books", "quantity": 1},
+                {"productId": 1, "productName": "Toaster", "category": "Home", "quantity": 2},
+                {"productId": 2, "productName": "Renamed", "category": "Other", "quantity": 3},
+                {"productId": 3, "quantity": null}
+            ]}"#,
+        )
+        .unwrap();
+        let merged = lines(&order);
+        assert_eq!(
+            merged
+                .iter()
+                .map(|l| (l.product_id, l.quantity))
+                .collect::<Vec<_>>(),
+            [(2, 4), (1, 2), (3, 0)]
+        );
+        assert_eq!(merged[0].product_name.as_deref(), Some("Clean Code"));
+        assert_eq!(merged[0].category.as_deref(), Some("Books"));
+        let empty: Order = serde_json::from_str(r#"{"id": 2, "items": null}"#).unwrap();
+        assert_eq!(lines(&empty), Vec::new());
+    }
+
+    #[test]
+    fn categories_are_distinct_in_first_appearance_order() {
+        let all = [
+            Some("Books".to_owned()),
+            None,
+            Some("Toys".to_owned()),
+            Some("Books".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            categories(all.iter()),
+            [Some("Books".to_owned()), None, Some("Toys".to_owned())]
+        );
+        assert_eq!(categories([].iter()), Vec::<Option<String>>::new());
+    }
 }
