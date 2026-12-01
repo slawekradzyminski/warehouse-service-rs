@@ -16,7 +16,7 @@ with the code, and cover every behaviour it describes with a test.
 | Backend (called by this service) | `/internal/v1/**` with `X-Service-Token: <WAREHOUSE_SERVICE_TOKEN>`, `X-Request-Id`, `traceparent` |
 | Artemis (`broker` transport) | Queue `<address>::<address>.warehouse-service`, redelivery and dead-lettering |
 | Compose healthchecks | `bash -ec 'exec 3<>/dev/tcp/127.0.0.1/4003 ...'` against `/actuator/health` or `/actuator/health/readiness` |
-| Prometheus | `/actuator/prometheus` |
+| Metrics scrapers | `/actuator/prometheus` (no stack profile runs a scraper today) |
 | Jaeger (tracing overlay) | OTLP HTTP spans, service `warehouse-service` |
 | Course compatibility check, e2e suites | Public API through the gateway |
 
