@@ -157,4 +157,103 @@ mod tests {
         assert_eq!(java_hash_code("abc"), 96354);
         assert_eq!(java_hash_code("1234567890"), -2_054_162_789);
     }
+
+    fn at(text: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap()
+    }
+
+    #[test]
+    fn fractions_keep_only_significant_digits_down_to_nanoseconds() {
+        assert_eq!(
+            format_local_date_time(at("2026-01-01T00:00:00.000000001")),
+            "2026-01-01T00:00:00.000000001"
+        );
+        assert_eq!(
+            format_local_date_time(at("2026-01-01T00:00:00.100")),
+            "2026-01-01T00:00:00.1"
+        );
+        assert_eq!(
+            format_local_date_time(at("2026-12-31T23:59:59")),
+            "2026-12-31T23:59:59"
+        );
+    }
+
+    #[test]
+    fn offsets_are_converted_to_utc_and_whitespace_is_trimmed() {
+        assert_eq!(
+            parse_local_date_time("2026-11-02T10:00:00+02:00"),
+            Some(at("2026-11-02T08:00:00"))
+        );
+        assert_eq!(
+            parse_local_date_time("2026-11-02T23:30:00-01:00"),
+            Some(at("2026-11-03T00:30:00"))
+        );
+        assert_eq!(
+            parse_local_date_time("  2026-11-02T10:00:00.25  "),
+            Some(at("2026-11-02T10:00:00.25"))
+        );
+    }
+
+    #[test]
+    fn dates_without_a_time_or_with_impossible_values_are_rejected() {
+        for text in [
+            "",
+            "2026-11-02",
+            "2026-11-02 10:00:00",
+            "2026-02-30T10:00:00",
+            "2026-11-02T25:00:00",
+            "2026-11-02T10",
+            "10:00:00",
+        ] {
+            assert_eq!(parse_local_date_time(text), None, "{text:?}");
+        }
+    }
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Stamped {
+        #[serde(with = "ldt")]
+        at: NaiveDateTime,
+        #[serde(with = "ldt_opt", default)]
+        maybe: Option<NaiveDateTime>,
+    }
+
+    #[test]
+    fn serde_helpers_write_jackson_format_and_read_leniently() {
+        let value = Stamped {
+            at: at("2026-11-10T12:00:00.500"),
+            maybe: None,
+        };
+        let json = serde_json::to_string(&value).unwrap();
+        assert_eq!(json, r#"{"at":"2026-11-10T12:00:00.5","maybe":null}"#);
+        assert_eq!(serde_json::from_str::<Stamped>(&json).unwrap(), value);
+        let read: Stamped =
+            serde_json::from_str(r#"{"at":"2026-11-10T12:00","maybe":"2026-11-10T12:00:00Z"}"#)
+                .unwrap();
+        assert_eq!(read.maybe, Some(at("2026-11-10T12:00:00")));
+        let missing: Stamped = serde_json::from_str(r#"{"at":"2026-11-10T12:00"}"#).unwrap();
+        assert_eq!(missing.maybe, None);
+        let error = serde_json::from_str::<Stamped>(r#"{"at":"soon"}"#).unwrap_err();
+        assert!(error.to_string().contains("invalid date-time soon"));
+        assert!(serde_json::from_str::<Stamped>(r#"{"at":"x","maybe":"never"}"#).is_err());
+    }
+
+    #[test]
+    fn name_uuids_are_version_3_with_the_ietf_variant_for_any_input() {
+        for bytes in [&b""[..], b"a", "zażółć gęślą jaźń".as_bytes(), &[0xff; 64]] {
+            let id = name_uuid_from_bytes(bytes);
+            assert_eq!(id.get_version_num(), 3);
+            assert_eq!(id.get_variant(), uuid::Variant::RFC4122);
+            assert_eq!(id, name_uuid_from_bytes(bytes), "deterministic");
+        }
+        assert_ne!(name_uuid_from_bytes(b"a"), name_uuid_from_bytes(b"b"));
+    }
+
+    #[test]
+    fn hash_codes_use_utf16_units_and_wrap_on_overflow() {
+        assert_eq!(java_hash_code("a"), 97);
+        assert_eq!(java_hash_code("ä"), 228);
+        // U+1F600 is the surrogate pair D83D DE00: 0xD83D * 31 + 0xDE00.
+        assert_eq!(java_hash_code("😀"), 0xD83D * 31 + 0xDE00);
+        assert_eq!(java_hash_code("polygenelubricants"), i32::MIN);
+    }
 }
