@@ -653,4 +653,79 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn fractional_numbers_are_truncated_like_long_and_int_value() {
+        let restore = parse_restore(&event(
+            r#"{"orderId":17.9,"actor":"a","lines":[{"productId":2.7,"quantity":2.9}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(restore.order_id, 17);
+        assert_eq!(restore.quantities, BTreeMap::from([(2, 2)]));
+    }
+
+    #[test]
+    fn a_non_numeric_order_id_in_the_data_falls_back_to_the_event() {
+        let restore = parse_restore(&event(r#"{"orderId":"17","actor":"a","lines":[]}"#)).unwrap();
+        assert_eq!(restore.order_id, 999);
+    }
+
+    #[test]
+    fn restores_without_any_order_id_are_poison() {
+        let without: FeedEvent = serde_json::from_str(
+            r#"{"id":"3c9a1f6e-2b7d-4e8a-9f10-6d5e4c3b2a19","data":{"actor":"a","lines":[]}}"#,
+        )
+        .unwrap();
+        let error = parse_restore(&without).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Event 3c9a1f6e-2b7d-4e8a-9f10-6d5e4c3b2a19: no orderId"
+        );
+    }
+
+    #[test]
+    fn line_problems_name_the_line() {
+        for (data, problem) in [
+            (
+                r#"{"actor":"a","lines":[{"quantity":1}]}"#,
+                r#"invalid line {"quantity":1}"#,
+            ),
+            (
+                r#"{"actor":"a","lines":[{"productId":1,"quantity":"2"}]}"#,
+                r#"invalid line {"productId":1,"quantity":"2"}"#,
+            ),
+            (
+                r#"{"actor":"a","lines":[{"productId":1,"quantity":-1}]}"#,
+                r#"invalid line {"productId":1,"quantity":-1}"#,
+            ),
+            (r#"{"actor":"a","lines":{}}"#, "lines are missing"),
+            (r#"{"actor":7,"lines":[]}"#, "actor is missing"),
+        ] {
+            let error = parse_restore(&event(data)).unwrap_err();
+            assert!(error.message().ends_with(problem), "{}", error.message());
+        }
+        let overflow = parse_restore(&event(
+            r#"{"actor":"a","lines":[{"productId":5,"quantity":2147483647},{"productId":5,"quantity":1}]}"#,
+        ))
+        .unwrap_err();
+        assert!(
+            overflow
+                .message()
+                .ends_with("quantity of product 5 exceeds 2147483647")
+        );
+    }
+
+    #[test]
+    fn the_largest_int_quantity_is_accepted() {
+        let restore = parse_restore(&event(
+            r#"{"actor":"a","lines":[{"productId":1,"quantity":2147483647}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(restore.quantities[&1], i32::MAX);
+    }
+
+    #[test]
+    fn newest_levels_of_an_empty_batch_are_empty() {
+        assert_eq!(newest_per_product(&[]), Vec::new());
+    }
 }

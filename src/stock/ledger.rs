@@ -305,3 +305,51 @@ pub async fn receive(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_ledger_answers_503_until_the_import_has_finished() {
+        let readiness = Readiness::default();
+        assert!(!readiness.is_ready());
+        let error = readiness.require().unwrap_err();
+        assert!(error.is_status(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(error.message(), NOT_INITIALISED);
+        readiness.mark_ready();
+        assert!(readiness.is_ready());
+        assert!(readiness.require().is_ok());
+        readiness.wait().await;
+        readiness.mark_ready();
+        assert!(readiness.is_ready(), "marking twice is harmless");
+    }
+
+    #[tokio::test]
+    async fn waiters_wake_up_when_the_ledger_becomes_ready() {
+        let readiness = std::sync::Arc::new(Readiness::default());
+        let waiter = tokio::spawn({
+            let readiness = readiness.clone();
+            async move { readiness.wait().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        readiness.mark_ready();
+        waiter.await.unwrap();
+    }
+
+    #[test]
+    fn resulting_quantities_never_overflow() {
+        let item = |quantity| StockItem {
+            product_id: 1,
+            quantity,
+            ledger_version: 1,
+        };
+        assert_eq!(resulting(&item(5), -7), -2);
+        assert_eq!(
+            resulting(&item(i32::MAX), i32::MAX),
+            2 * i64::from(i32::MAX)
+        );
+        assert_eq!(resulting(&item(0), i32::MIN), i64::from(i32::MIN));
+    }
+}
