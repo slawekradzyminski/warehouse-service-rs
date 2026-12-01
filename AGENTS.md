@@ -1,8 +1,7 @@
 # warehouse-service-rs contributor guide
 
-A Rust port of `warehouse-service` (Java 25 / Spring Boot). `PORTING.md` is the contract:
-what the stack observes, how the port reproduces it, the deliberate differences and the
-parity results.
+The warehouse service of the Awesome Testing stack, in Rust. `README.md` is the contract:
+what the rest of the stack observes.
 
 ## Communication language
 
@@ -36,15 +35,15 @@ cargo test --locked
 
 ## Behaviour contract
 
-- Paths, status codes, JSON field names and order, number and date formats must match the
-  Java service (`PORTING.md`, sections 2-4). Record any intentional difference in
-  `PORTING.md` section 11 and in a test.
-- `migrations/` holds the Java service's Flyway scripts byte for byte. Never edit an applied
-  migration: the checksums are validated against `flyway_schema_history`.
+- Paths, status codes, JSON field names and order, number and date formats are the public
+  contract (`README.md`, sections 2-4). Change them only deliberately, in `README.md` and in a
+  test together with the code.
+- Never edit an applied migration in `migrations/`: the checksums are validated against
+  `flyway_schema_history`.
 - Keep the write order "validate locally, call the backend, then persist", and the lock order
   `order_locks` row, then the parcel row, then stock items in product id order.
 - Never call the backend while a transaction or a pooled connection is held. Writes that move
   the backend go through `fulfilment::deferred::run` under the order's guard
   (`state.order_guards`); take a guard only while holding no connection and no other guard.
 - Do not change what other services see (the backend's internal API calls, the broker queue
-  and its failure semantics, the Compose healthcheck contract) without updating `PORTING.md`.
+  and its failure semantics, the Compose healthcheck contract) without updating `README.md`.
