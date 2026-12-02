@@ -381,7 +381,7 @@ fn parse_iso_duration(text: &str) -> Option<Duration> {
     if text.starts_with('-') {
         return None;
     }
-    let body = text.strip_prefix('P')?;
+    let body = text.strip_prefix('P').filter(|body| !body.is_empty())?;
     let (days_part, time_part) = match body.split_once('T') {
         Some((days, time)) => (days, Some(time)),
         None => (body, None),
@@ -406,7 +406,11 @@ fn parse_iso_duration(text: &str) -> Option<Duration> {
             return None;
         }
     }
-    (seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+    // try_from also refuses what Duration cannot hold (from_secs_f64 would panic).
+    if seconds < 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// Boolean spellings: true/on/yes/1 and false/off/no/0.
@@ -551,14 +555,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: an out-of-range ISO duration panics in Duration::from_secs_f64 instead of failing start-up with a message"]
     fn huge_iso_durations_are_rejected_without_panicking() {
         assert_eq!(parse_duration("PT1e30S"), None);
         assert_eq!(parse_duration("P999999999999999D"), None);
     }
 
     #[test]
-    #[ignore = "possible bug: a bare 'P' parses as a zero duration although 'PT' is rejected"]
     fn a_bare_p_is_not_a_duration() {
         assert_eq!(parse_duration("P"), None);
     }
