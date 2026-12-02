@@ -1,6 +1,6 @@
 [package]
 name = "warehouse-service-rs"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Warehouse service of the Awesome Testing stack (learning project)"
