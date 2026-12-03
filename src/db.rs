@@ -136,6 +136,47 @@ pub enum MigrationError {
     },
 }
 
+/// How long start-up keeps trying to reach a database that is not up yet.
+pub const STARTUP_CONNECT_DEADLINE: Duration = Duration::from_secs(60);
+const FIRST_CONNECT_DELAY: Duration = Duration::from_millis(500);
+const MAX_CONNECT_DELAY: Duration = Duration::from_secs(5);
+
+/// Whether a failed connect may succeed later: the server is unreachable (refused, reset,
+/// unresolved host, timed out) or still starting up / shutting down (SQLSTATE class 57P).
+/// A refused login or an unknown database fails at once.
+fn is_transient(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Database(database) => {
+            database.code().is_some_and(|code| code.starts_with("57P"))
+        }
+        _ => false,
+    }
+}
+
+/// Connects, retrying transient failures with a doubling delay (0.5 s up to 5 s) until
+/// `deadline` has passed; the last error is returned then. A container started next to a
+/// fresh PostgreSQL would otherwise exit on its first, refused, connection.
+async fn connect_with_retry<T, F, Fut>(deadline: Duration, mut connect: F) -> Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut delay = FIRST_CONNECT_DELAY;
+    loop {
+        match connect().await {
+            Ok(connection) => return Ok(connection),
+            Err(error) if is_transient(&error) && started.elapsed() + delay <= deadline => {
+                tracing::warn!("Database not reachable yet, retrying in {delay:?}: {error}");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_CONNECT_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Flyway's advisory lock number for the history table.
 fn lock_number() -> i64 {
     77_431_708_279_161 + i64::from(string_hash(&format!("\"{SCHEMA}\".\"{HISTORY}\"")))
@@ -146,9 +187,12 @@ fn lock_number() -> i64 {
 /// # Errors
 /// A database failure, or an applied migration whose checksum differs from the local script.
 pub async fn migrate(config: &DatabaseConfig) -> Result<(), MigrationError> {
-    let mut connection = PgConnection::connect_with(&connect_options(config))
-        .await
-        .map_err(MigrationError::Connect)?;
+    let options = connect_options(config);
+    let mut connection = connect_with_retry(STARTUP_CONNECT_DEADLINE, || {
+        PgConnection::connect_with(&options)
+    })
+    .await
+    .map_err(MigrationError::Connect)?;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(lock_number())
         .execute(&mut connection)
@@ -295,6 +339,66 @@ async fn migrate_locked(connection: &mut PgConnection) -> Result<(), MigrationEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refused() -> sqlx::Error {
+        sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_database_that_comes_up_late_is_reached_after_doubling_delays() {
+        let started = tokio::time::Instant::now();
+        let mut calls = 0;
+        let connected = connect_with_retry(STARTUP_CONNECT_DEADLINE, || {
+            calls += 1;
+            let result = if calls < 5 { Err(refused()) } else { Ok(calls) };
+            async move { result }
+        })
+        .await;
+        assert_eq!(connected.unwrap(), 5);
+        // 0.5 + 1 + 2 + 4 seconds of waiting before the fifth attempt.
+        assert_eq!(started.elapsed(), Duration::from_millis(7_500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_delay_stops_growing_at_five_seconds_and_gives_up_at_the_deadline() {
+        let started = tokio::time::Instant::now();
+        let mut calls = 0;
+        let error = connect_with_retry(Duration::from_secs(20), || {
+            calls += 1;
+            async { Err::<(), _>(refused()) }
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, sqlx::Error::Io(_)));
+        // Waits 0.5, 1, 2, 4, 5, 5 (17.5 s); one more 5 s wait would pass the 20 s deadline.
+        assert_eq!(calls, 7);
+        assert_eq!(started.elapsed(), Duration::from_millis(17_500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permanent_failure_is_returned_without_waiting() {
+        let started = tokio::time::Instant::now();
+        let mut calls = 0;
+        let error = connect_with_retry(STARTUP_CONNECT_DEADLINE, || {
+            calls += 1;
+            async { Err::<(), _>(sqlx::Error::Configuration("bad url".into())) }
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, sqlx::Error::Configuration(_)));
+        assert_eq!(calls, 1);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn unreachable_servers_and_pool_timeouts_are_transient() {
+        assert!(is_transient(&refused()));
+        assert!(is_transient(&sqlx::Error::PoolTimedOut));
+        assert!(!is_transient(&sqlx::Error::Protocol(
+            "unexpected message".into()
+        )));
+        assert!(!is_transient(&sqlx::Error::RowNotFound));
+    }
 
     #[test]
     fn migration_errors_keep_their_messages_and_causes() {
