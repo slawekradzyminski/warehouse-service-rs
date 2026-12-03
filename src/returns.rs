@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 
 use crate::AppState;
+use crate::bugs::Bug;
 use crate::domain::{
     InventoryMovementType, ItemCondition, NotificationTemplate, OrderStatus, ReturnReason,
     ReturnStatus,
@@ -272,6 +273,10 @@ pub fn proportional_refund(
     order_total: Decimal,
     order_subtotal: Option<Decimal>,
 ) -> Decimal {
+    // Bug mode B32.
+    if crate::bugs::on(Bug::B32) {
+        return scale2(items_value);
+    }
     match order_subtotal {
         Some(subtotal) if subtotal > Decimal::ZERO => scale2(items_value * order_total / subtotal),
         _ => scale2(items_value),
@@ -418,7 +423,12 @@ pub async fn create(
             let Some(bought) = ordered.get(&product_id) else {
                 return Err(ApiError::bad_request(format!("Product {product_id} is not part of this order")).into());
             };
-            let returnable = bought - already.get(&product_id).copied().unwrap_or(0);
+            // Bug mode B30.
+            let returnable = if crate::bugs::on(Bug::B30) {
+                *bought
+            } else {
+                bought - already.get(&product_id).copied().unwrap_or(0)
+            };
             if quantity > returnable {
                 return Err(ApiError::conflict(format!(
                     "Requested quantity for product {product_id} exceeds the returnable quantity of {returnable}"
@@ -742,6 +752,11 @@ pub async fn receive(
             }
             let mut restock: BTreeMap<i64, i32> = BTreeMap::new();
             for item in &entity.items {
+                // Bug mode B31.
+                if crate::bugs::on(Bug::B31) {
+                    *restock.entry(item.product_id).or_insert(0) += item.quantity;
+                    continue;
+                }
                 if by_product.get(&item.product_id) == Some(&ItemCondition::Resellable) {
                     *restock.entry(item.product_id).or_insert(0) += item.quantity;
                 }
@@ -848,6 +863,13 @@ mod tests {
             proportional_refund(d("1"), d("2"), Some(d("3"))).to_string(),
             "0.67"
         );
+    }
+
+    #[test]
+    fn bug_mode_b32_refunds_the_item_value_without_the_paid_share() {
+        let refund = || proportional_refund(d("999.99"), d("1799.98"), Some(d("1999.98")));
+        assert_eq!(refund().to_string(), "899.99");
+        assert_eq!(crate::bugs::with_mode(true, refund).to_string(), "999.99");
     }
 
     fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {

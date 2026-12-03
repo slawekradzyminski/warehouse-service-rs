@@ -10,6 +10,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::bugs::Bug;
 use crate::correlation;
 use crate::domain::{InventoryMovementType, ReservationStatus};
 use crate::dto::{PageDto, finish};
@@ -467,7 +468,13 @@ pub async fn reserve(state: &AppState, request: &ReserveRequest) -> ApiResult<Re
             }
         }
         for (product_id, quantity) in &requested {
-            if locked[product_id].quantity < *quantity {
+            // Bug mode B28.
+            let short = if crate::bugs::on(Bug::B28) {
+                locked[product_id].quantity <= *quantity
+            } else {
+                locked[product_id].quantity < *quantity
+            };
+            if short {
                 return Err(stock_error(
                     StatusCode::CONFLICT,
                     format!("Insufficient stock for product {product_id}"),
@@ -628,7 +635,12 @@ async fn put_back(
                     item,
                     &Change {
                         kind: InventoryMovementType::OrderRestored,
-                        delta: line.quantity,
+                        // Bug mode B29.
+                        delta: if crate::bugs::on(Bug::B29) {
+                            1
+                        } else {
+                            line.quantity
+                        },
                         order_id: None,
                         reservation_id: Some(id),
                         actor: SYSTEM_ACTOR,

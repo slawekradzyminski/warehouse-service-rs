@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::backend::{ExportedStockItem, FeedEvent, StockLevel};
+use crate::bugs::Bug;
 use crate::clock::delta;
 use crate::correlation;
 use crate::domain::InventoryMovementType;
@@ -535,7 +536,8 @@ pub async fn restore(state: &AppState, event: &FeedEvent) -> ApiResult<bool> {
                         item,
                         &Change {
                             kind: InventoryMovementType::OrderRestored,
-                            delta: *quantity,
+                            // Bug mode B29.
+                            delta: if crate::bugs::on(Bug::B29) { 1 } else { *quantity },
                             order_id: Some(restore.order_id),
                             reservation_id: None,
                             actor: &restore.actor,

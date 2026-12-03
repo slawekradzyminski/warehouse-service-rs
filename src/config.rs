@@ -98,7 +98,13 @@ pub struct Config {
     pub exposure: Vec<String>,
     pub ecs_logging: bool,
     pub tracing: TracingConfig,
+    /// `APP_BUG_MODE`: planted training defects (`crate::bugs`); never on in production.
+    pub bug_mode: bool,
 }
+
+/// The start-up error when bug mode meets a production deployment.
+pub const BUG_MODE_IN_PRODUCTION: &str =
+    "APP_BUG_MODE must be off in production: it plants defects for training";
 
 /// The database schema; migrations and queries use it.
 pub const SCHEMA: &str = "warehouse";
@@ -160,6 +166,17 @@ impl Config {
     )]
     pub fn from_vars(vars: &HashMap<String, String>) -> Result<Self, String> {
         let env = Env { vars };
+        // Checked first, so the guard wins over any other configuration error.
+        let bug_mode = match env.get("APP_BUG_MODE") {
+            Some(text) if text.trim().is_empty() => false,
+            _ => env.boolean("APP_BUG_MODE", false)?,
+        };
+        let production = env
+            .get("APP_DEPLOYMENT")
+            .is_some_and(|deployment| deployment.trim().eq_ignore_ascii_case("production"));
+        if bug_mode && production {
+            return Err(BUG_MODE_IN_PRODUCTION.into());
+        }
         let profiles: Vec<String> = env
             .get("SPRING_PROFILES_ACTIVE")
             .unwrap_or("")
@@ -285,6 +302,7 @@ impl Config {
                 endpoint: env.string("TRACING_OTLP_ENDPOINT", "http://jaeger:4318/v1/traces"),
                 probability: env.number("TRACING_SAMPLING_PROBABILITY", 1.0)?,
             },
+            bug_mode,
         })
     }
 
@@ -735,5 +753,61 @@ mod tests {
         assert!(config.events_enabled && config.reaper_enabled && !config.tracing.enabled);
         assert!(!config.ecs_logging);
         assert_eq!(format!("{:?}", Secret::new("x")), "\"[REDACTED]\"");
+        assert!(!config.bug_mode);
+    }
+
+    #[test]
+    fn bug_mode_is_refused_in_production() {
+        for deployment in ["production", " Production ", "PRODUCTION"] {
+            let error = Config::from_vars(&vars(&[
+                ("APP_BUG_MODE", "true"),
+                ("APP_DEPLOYMENT", deployment),
+            ]))
+            .unwrap_err();
+            assert_eq!(
+                error,
+                "APP_BUG_MODE must be off in production: it plants defects for training"
+            );
+        }
+        let first = Config::from_vars(&vars(&[
+            ("SPRING_PROFILES_ACTIVE", "docker"),
+            ("APP_BUG_MODE", "on"),
+            ("APP_DEPLOYMENT", "production"),
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            first, BUG_MODE_IN_PRODUCTION,
+            "checked before the docker tokens"
+        );
+        let off = Config::from_vars(&vars(&[
+            ("APP_BUG_MODE", "false"),
+            ("APP_DEPLOYMENT", "production"),
+        ]))
+        .unwrap();
+        assert!(!off.bug_mode);
+    }
+
+    #[test]
+    fn bug_mode_is_accepted_outside_production() {
+        for (value, deployment) in [
+            ("true", ""),
+            ("ON", "local"),
+            (" yes ", "staging"),
+            ("1", ""),
+        ] {
+            let config = Config::from_vars(&vars(&[
+                ("APP_BUG_MODE", value),
+                ("APP_DEPLOYMENT", deployment),
+                ("SPRING_PROFILES_ACTIVE", "demo"),
+            ]))
+            .unwrap();
+            assert!(config.bug_mode, "{value:?}");
+        }
+        for value in ["", "  ", "off", "No", "0"] {
+            let config = Config::from_vars(&vars(&[("APP_BUG_MODE", value)])).unwrap();
+            assert!(!config.bug_mode, "{value:?}");
+        }
+        let error = Config::from_vars(&vars(&[("APP_BUG_MODE", "maybe")])).unwrap_err();
+        assert_eq!(error, "APP_BUG_MODE: invalid boolean 'maybe'");
     }
 }

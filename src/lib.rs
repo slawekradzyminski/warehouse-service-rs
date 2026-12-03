@@ -4,6 +4,7 @@
 pub mod actuator;
 pub mod auth;
 pub mod backend;
+pub mod bugs;
 pub mod clock;
 pub mod config;
 pub mod correlation;
