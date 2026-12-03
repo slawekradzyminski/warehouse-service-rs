@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::backend::Product;
+use crate::bugs::Bug;
 use crate::domain::{InventoryMovementType, PurchaseOrderStatus};
 use crate::dto::{PageDto, finish};
 use crate::error::{ApiError, ApiResult, TxResult};
@@ -865,6 +866,12 @@ pub async fn submit(state: &AppState, id: i64) -> ApiResult<PurchaseOrderDto> {
         }
         po.row.status = PurchaseOrderStatus::Submitted;
         po.row.submitted_at = Some(now);
+        // Bug mode B34.
+        if crate::bugs::on(Bug::B34) {
+            po.row.expected_at =
+                Some(now + chrono::TimeDelta::hours(i64::from(po.row.lead_time_days)));
+            return Ok(());
+        }
         po.row.expected_at = Some(now + chrono::TimeDelta::days(i64::from(po.row.lead_time_days)));
         Ok(())
     })
@@ -916,6 +923,10 @@ pub fn ledger_request_id(purchase_order_id: i64, request_id: Uuid) -> Uuid {
 ///
 /// # Errors
 /// 400/404/409/503.
+#[expect(
+    clippy::too_many_lines,
+    reason = "validate, book and persist one receipt in one transaction"
+)]
 pub async fn receive(
     state: &AppState,
     id: i64,
@@ -961,7 +972,13 @@ pub async fn receive(
                 .find(|l| l.product_id == *product_id)
                 .ok_or_else(|| ApiError::bad_request(format!("Product {product_id} is not on this purchase order")))?;
             let outstanding = line.ordered_quantity - line.received_quantity;
-            if *quantity > outstanding {
+            // Bug mode B33.
+            let exceeds = if crate::bugs::on(Bug::B33) {
+                *quantity >= outstanding
+            } else {
+                *quantity > outstanding
+            };
+            if exceeds {
                 return Err(ApiError::conflict(format!(
                     "Receiving {quantity} units of product {product_id} exceeds the outstanding quantity of {outstanding}"
                 ))

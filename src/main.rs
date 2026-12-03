@@ -9,7 +9,7 @@ use std::sync::Arc;
 use warehouse_service_rs::clock::Clock;
 use warehouse_service_rs::config::Config;
 use warehouse_service_rs::{
-    AppState, actuator, db, logging, purchasing, routes, start_background, telemetry,
+    AppState, actuator, bugs, db, logging, purchasing, routes, start_background, telemetry,
 };
 
 fn main() -> ExitCode {
@@ -48,6 +48,10 @@ async fn serve() -> ExitCode {
     };
     logging::init(config.ecs_logging);
     logging::install_panic_hook();
+    bugs::init(config.bug_mode);
+    if config.bug_mode {
+        tracing::warn!("Bug mode is ON: planted defects are active (training only)");
+    }
     let tracer = telemetry::init(&config.tracing);
     if let Err(error) = db::migrate(&config.database).await {
         tracing::error!("Database migration failed: {error}");

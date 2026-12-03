@@ -289,6 +289,11 @@ compatibility with existing deployments. Durations accept ISO-8601 (`PT5S`) and 
 form (`10s`, `500ms`, `2m`, or plain milliseconds); booleans accept true/on/yes/1 and
 false/off/no/0.
 
+Bug mode (`APP_BUG_MODE`, default off) switches on planted defects for manual-testing
+training; start-up logs a WARN when it is on. With `APP_DEPLOYMENT=production` (trimmed,
+case-insensitive) bug mode is a configuration error and the process exits non-zero:
+`APP_BUG_MODE must be off in production: it plants defects for training`.
+
 ## 9. Health and metrics
 
 - `/actuator/health`: `{"status":"UP","groups":["liveness","readiness"]}`; `DOWN` with 503 when
