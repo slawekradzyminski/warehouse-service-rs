@@ -100,7 +100,7 @@ async fn purchase_order(app: &TestApp, quantity: i32) -> Value {
 }
 
 #[tokio::test]
-async fn b28_the_last_unit_cannot_be_reserved() {
+async fn bug_mode_b28() {
     let app = app!();
     set_stock(&app, 1, 3).await;
     let all = app
@@ -135,7 +135,7 @@ async fn b28_the_last_unit_cannot_be_reserved() {
 }
 
 #[tokio::test]
-async fn b29_a_released_reservation_restores_one_unit() {
+async fn bug_mode_b29_reservation_release() {
     let app = app!();
     set_stock(&app, 1, 20).await;
     let id = "6f0f8f8e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -160,7 +160,7 @@ async fn b29_a_released_reservation_restores_one_unit() {
 }
 
 #[tokio::test]
-async fn b29_a_cancelled_order_restores_one_unit() {
+async fn bug_mode_b29_feed_restore() {
     let app = app!();
     set_stock(&app, 1, 20).await;
     let id = "6f0f8f8e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
@@ -194,7 +194,7 @@ async fn b29_a_cancelled_order_restores_one_unit() {
 }
 
 #[tokio::test]
-async fn b30_the_same_item_can_be_returned_twice() {
+async fn bug_mode_b30() {
     let app = app!();
     set_stock(&app, 1, 5).await;
     app.paid_order(13, "client", &[(1, 1)]);
@@ -205,7 +205,7 @@ async fn b30_the_same_item_can_be_returned_twice() {
 }
 
 #[tokio::test]
-async fn b31_damaged_items_are_restocked() {
+async fn bug_mode_b31() {
     let app = app!();
     set_stock(&app, 1, 5).await;
     app.paid_order(13, "client", &[(1, 1)]);
@@ -236,7 +236,7 @@ async fn b31_damaged_items_are_restocked() {
 }
 
 #[tokio::test]
-async fn b32_the_refund_ignores_the_coupon() {
+async fn bug_mode_b32() {
     let app = app!();
     set_stock(&app, 1, 5).await;
     app.paid_order(13, "client", &[(1, 2)]);
@@ -270,7 +270,7 @@ async fn b32_the_refund_ignores_the_coupon() {
 }
 
 #[tokio::test]
-async fn b33_the_full_outstanding_quantity_cannot_be_received() {
+async fn bug_mode_b33() {
     let app = app!();
     set_stock(&app, 1, 2).await;
     let id = purchase_order(&app, 10).await["id"].as_i64().unwrap();
@@ -288,7 +288,7 @@ async fn b33_the_full_outstanding_quantity_cannot_be_received() {
 }
 
 #[tokio::test]
-async fn b34_the_expected_date_adds_the_lead_time_in_hours() {
+async fn bug_mode_b34() {
     let app = app!();
     let submitted = purchase_order(&app, 10).await;
     let at = |field: &str| {

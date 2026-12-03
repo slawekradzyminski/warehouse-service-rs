@@ -866,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn bug_mode_b32_refunds_the_item_value_without_the_paid_share() {
+    fn bug_mode_b32() {
         let refund = || proportional_refund(d("999.99"), d("1799.98"), Some(d("1999.98")));
         assert_eq!(refund().to_string(), "899.99");
         assert_eq!(crate::bugs::with_mode(true, refund).to_string(), "999.99");
