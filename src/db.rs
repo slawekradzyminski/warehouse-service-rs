@@ -40,6 +40,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migration!("5", "V5__notification_correlation_ids.sql"),
     migration!("6", "V6__warehouse_locations_and_parcels.sql"),
     migration!("7", "V7__stock_ledger.sql"),
+    migration!("8", "V8__parked_events.sql"),
 ];
 
 impl Migration {
@@ -443,6 +444,7 @@ mod tests {
             1_063_821_378,
             1_149_817_792,
             967_496_156,
+            -1_673_508_854,
         ];
         let actual: Vec<i32> = MIGRATIONS.iter().map(Migration::checksum).collect();
         assert_eq!(actual, expected);

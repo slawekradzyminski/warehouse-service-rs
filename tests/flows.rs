@@ -426,7 +426,7 @@ async fn a_customer_cancellation_arrives_through_the_feed_and_is_handled_once() 
     assert_eq!(
         events::poll(&app.state).await.unwrap(),
         1,
-        "the repeated event is seen, the poison one skipped"
+        "the repeated event is seen, the poison one parked"
     );
     assert_eq!(events::cursor(&app.state).await.unwrap(), 3);
     let parcel = &app.get("/api/v1/orders/9/shipments", &admin()).await.body[0];
@@ -435,6 +435,15 @@ async fn a_customer_cancellation_arrives_through_the_feed_and_is_handled_once() 
     assert_eq!(
         app.sql_i64("SELECT count(*) FROM processed_events").await,
         2
+    );
+    assert_eq!(
+        app.sql_i64(
+            "SELECT count(*) FROM parked_events WHERE event_id = '8c9e6679-7425-40de-944b-e07fc1f90ae7' \
+             AND sequence = 3 AND type = 'order.cancelled' AND data = '{}' AND reason LIKE '%has no orderId%'"
+        )
+        .await,
+        1,
+        "the poison event is parked with its reason"
     );
 }
 

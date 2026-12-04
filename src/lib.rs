@@ -39,7 +39,7 @@ use tokio::sync::{Mutex, Notify};
 use crate::auth::{KeyCache, ServiceToken};
 use crate::backend::BackendClient;
 use crate::clock::Clock;
-use crate::config::{Config, Transport};
+use crate::config::Config;
 use crate::fulfilment::deferred::OrderGuards;
 use crate::metrics::Metrics;
 use crate::stock::ledger::Readiness;
@@ -147,7 +147,7 @@ fn every<F, Fut>(
 }
 
 /// Starts the dispatch tasks and every scheduled job the configuration enables, then the
-/// stock ledger import and (with the broker transport) the broker consumers.
+/// stock ledger import.
 pub fn start_background(state: &AppState) {
     let config = &state.config;
     let dispatch = state.clone();
@@ -158,7 +158,7 @@ pub fn start_background(state: &AppState) {
     supervise::supervise("stock level push", move || {
         stock::jobs::level_loop(levels.clone())
     });
-    if config.events_enabled && config.transport == Transport::Feed {
+    if config.events_enabled {
         every(
             state,
             "event feed poll",
@@ -234,7 +234,4 @@ pub fn start_background(state: &AppState) {
         );
     }
     stock::jobs::start_import(state);
-    if config.events_enabled && config.transport == Transport::Broker {
-        events::start_broker(state);
-    }
 }

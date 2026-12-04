@@ -14,7 +14,6 @@ with the code, and cover every behaviour it describes with a test.
 | Frontend, through the gateway (`/api/v1/...`) | Warehouse, shipment, tracking, returns and purchasing endpoints with the backend's RS256 JWT |
 | Backend (`WAREHOUSE_URL`) | `/internal/v1/stock/**` with `Authorization: Bearer <BACKEND_SERVICE_TOKEN>` |
 | Backend (called by this service) | `/internal/v1/**` with `X-Service-Token: <WAREHOUSE_SERVICE_TOKEN>`, `X-Request-Id`, `traceparent` |
-| Artemis (`broker` transport) | Queue `<address>::<address>.warehouse-service`, redelivery and dead-lettering |
 | Compose healthchecks | `bash -ec 'exec 3<>/dev/tcp/127.0.0.1/4003 ...'` against `/actuator/health` or `/actuator/health/readiness` |
 | Metrics scrapers | `/actuator/prometheus` (no stack profile runs a scraper today) |
 | Jaeger (tracing overlay) | OTLP HTTP spans, service `warehouse-service` |
@@ -199,8 +198,7 @@ Request ids are name-based UUIDs (MD5, version 3, no namespace) of `refund-<retu
 
 | Job | Default interval | Notes |
 | --- | --- | --- |
-| Event feed poll | `PT5S` | only with `EVENTS_TRANSPORT=feed`, after the ledger is ready, up to 10 pages of 100; an event without `id` is logged and skipped |
-| Broker listener | continuous | only with `EVENTS_TRANSPORT=broker`, reconnects every 5 s |
+| Event feed poll | `PT5S` | after the ledger is ready, up to 10 pages of 100; see section 6 |
 | Shipment reconciler | `PT10M` | cancellations, adoption of orders older than 2 min, legacy lines in batches of 100 |
 | Carrier simulator | `PT2M` (`PT30S` with `local`/`demo`) | one scan per simulated parcel per interval |
 | Notification retry | `PT30S` | exponential backoff 30 s doubling up to 30 min, 10 attempts |
@@ -211,28 +209,23 @@ Request ids are name-based UUIDs (MD5, version 3, no namespace) of `refund-<retu
 
 Every scheduled job waits one interval before its first run (fixed delay). A scheduled run
 that panics is logged and the schedule continues; the continuous tasks (notification dispatch,
-stock level push, ledger import, broker listeners) are supervised and restarted after a panic
+stock level push, ledger import) are supervised and restarted after a panic
 (1 s, doubling up to 1 min; back to 1 s after a run of 1 min or more).
 
-## 6. Event transports and the broker
+## 6. The event feed
 
-`EVENTS_TRANSPORT=feed` (default) polls the backend feed. `EVENTS_TRANSPORT=broker` reads the
-Artemis queue instead; the stack's full profile and production use `broker`.
-
-The service consumes the queue with **AMQP 1.0** (`fe2o3-amqp`) on the broker's multi-protocol
-acceptor (61616), configured by `SPRING_ARTEMIS_BROKER_URL` (`tcp://host:port` is read as host
-and port), SASL PLAIN with `SPRING_ARTEMIS_USER`/`_PASSWORD`, and the fully qualified queue
-name `<address>::<address>.warehouse-service`.
+The service polls the backend's `GET /internal/v1/events` from its cursor in `event_cursors`
+(types `order.cancelled` and `stock.restore-requested`).
 
 | Situation | Outcome |
 | --- | --- |
-| Event processed and committed | `accepted` after the database commit |
-| Malformed or unprocessable event, or a bug | `modified` with `delivery-failed=true`: the broker counts the attempt, waits the redelivery delay (1, 2, 4, 8 s) and dead-letters after 5 attempts |
-| Infrastructure failure (database unreachable or failing, ledger not ready) | retried in process after 1, 2, 4, 8 and 16 s, then `released`, which the broker redelivers without counting a failed delivery; such messages are never dead-lettered, so a short database outage does not lose cancellations or restores |
-| Message body | `amqp-value` string (Artemis converts core text messages) |
-| Trace context | application property `traceparent` |
-| Concurrency | `EVENTS_BROKER_CONCURRENCY` receiver links, each with link credit 1 |
-| Ledger import still running | receivers attach only once the ledger is ready, so no delivery attempt is used up meanwhile |
+| Event handled | change, `processed_events` row and cursor committed in one transaction |
+| Event already in `processed_events` | cursor moved, nothing else |
+| Poison event (its own content cannot be handled: no id, no order id, a 4xx from the backend, a data violation) | written to `parked_events` with the reason, recorded as processed, cursor moved |
+| Infrastructure failure (database, backend 5xx, ledger not ready) or a bug | the run stops with the cursor unchanged; the next poll retries the same event, so nothing behind it is lost |
+
+To handle a parked event again after a fix, delete its `processed_events` row and move the
+cursor back before its `sequence`; events already processed in between are skipped.
 
 ## 7. Correlation ids, logging and tracing
 
@@ -242,7 +235,7 @@ name `<address>::<address>.warehouse-service`.
   otherwise a random one; every request gets a new span id.
 - Backend calls send `X-Request-Id` and a child `traceparent` (same trace id, new parent id,
   flags `01`). With tracing on, the client span's `traceparent` with its sampled flag.
-- Feed and broker events run under the event's `requestId`/`traceId`; outbox deliveries, level
+- Feed events run under the event's `requestId`/`traceId`; outbox deliveries, level
   pushes and reaped reservations under the stored `correlation_id`/`traceparent`; scheduled
   runs under generated ids.
 - Logs: human-readable lines with `[traceId,requestId]`; with
@@ -274,9 +267,7 @@ honoured), `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`,
 `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`, `BACKEND_BASE_URL`, `BACKEND_CONNECT_TIMEOUT`,
 `BACKEND_READ_TIMEOUT`, `WAREHOUSE_SERVICE_TOKEN`,
 `BACKEND_SERVICE_TOKEN`, `JWT_JWKS_REFRESH_INTERVAL`, `WAREHOUSE_EVENTS_ENABLED`,
-`WAREHOUSE_EVENTS_POLL_INTERVAL`, `EVENTS_TRANSPORT`, `EVENTS_BROKER_ADDRESS`,
-`EVENTS_BROKER_CONCURRENCY`, `SPRING_ARTEMIS_BROKER_URL`, `SPRING_ARTEMIS_USER`,
-`SPRING_ARTEMIS_PASSWORD`, `WAREHOUSE_RECONCILE_ENABLED`, `WAREHOUSE_RECONCILE_INTERVAL`,
+`WAREHOUSE_EVENTS_POLL_INTERVAL`, `WAREHOUSE_RECONCILE_ENABLED`, `WAREHOUSE_RECONCILE_INTERVAL`,
 `WAREHOUSE_NOTIFICATIONS_RETRY_ENABLED`, `WAREHOUSE_NOTIFICATIONS_RETRY_INTERVAL`,
 `WAREHOUSE_CARRIER_ENABLED`, `WAREHOUSE_CARRIER_STEP_INTERVAL`,
 `WAREHOUSE_STOCK_IMPORT_ENABLED`, `WAREHOUSE_STOCK_PUSH_RETRY_ENABLED`,

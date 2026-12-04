@@ -124,7 +124,7 @@ pub fn install_panic_hook() {
 
 pub fn init(ecs: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("info,sqlx=warn,fe2o3_amqp=warn,opentelemetry=warn")
+        tracing_subscriber::EnvFilter::new("info,sqlx=warn,opentelemetry=warn")
     });
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
