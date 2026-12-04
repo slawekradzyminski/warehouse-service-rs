@@ -1,18 +1,11 @@
 //! Configuration from environment variables and profiles (see README.md, "Configuration").
 //!
-//! Several names (`SPRING_PROFILES_ACTIVE`, `SPRING_DATASOURCE_*`, `SPRING_ARTEMIS_*`) are kept
+//! Several names (`SPRING_PROFILES_ACTIVE`, `SPRING_DATASOURCE_*`) are kept
 //! for compatibility with existing deployments; the duration and boolean spellings they accept
 //! are part of that contract.
 
 use std::collections::HashMap;
 use std::time::Duration;
-
-/// How commerce events arrive (`EVENTS_TRANSPORT`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
-    Feed,
-    Broker,
-}
 
 /// A password or token: `Debug` prints `"[REDACTED]"`, so printing a configuration (or any
 /// struct holding one) never shows the value.
@@ -48,16 +41,6 @@ pub struct DatabaseConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct BrokerConfig {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub password: Secret,
-    pub address: String,
-    pub concurrency: usize,
-}
-
-#[derive(Debug, Clone)]
 pub struct TracingConfig {
     pub enabled: bool,
     pub endpoint: String,
@@ -79,9 +62,7 @@ pub struct Config {
     pub backend_service_token: Option<Secret>,
     pub jwks_refresh_interval: Duration,
     pub events_enabled: bool,
-    pub transport: Transport,
     pub poll_interval: Duration,
-    pub broker: BrokerConfig,
     pub reconcile_enabled: bool,
     pub reconcile_interval: Duration,
     pub notifications_retry_enabled: bool,
@@ -223,19 +204,6 @@ impl Config {
             Some(token) => Some(token.to_owned()),
         };
 
-        let transport_text = env.string("EVENTS_TRANSPORT", "feed");
-        let transport = match transport_text.trim().to_lowercase().as_str() {
-            "feed" => Transport::Feed,
-            "broker" => Transport::Broker,
-            _ => {
-                return Err(format!(
-                    "warehouse.events.transport must be 'feed' or 'broker' but was '{transport_text}'"
-                ));
-            }
-        };
-        let (broker_host, broker_port) =
-            parse_broker_url(&env.string("SPRING_ARTEMIS_BROKER_URL", "tcp://activemq:61616"))?;
-
         let default_backend = if docker {
             "http://backend:4001"
         } else {
@@ -265,16 +233,7 @@ impl Config {
             backend_service_token: backend_service_token.map(Secret::new),
             jwks_refresh_interval: env.duration("JWT_JWKS_REFRESH_INTERVAL", "10s")?,
             events_enabled: env.boolean("WAREHOUSE_EVENTS_ENABLED", true)?,
-            transport,
             poll_interval: env.duration("WAREHOUSE_EVENTS_POLL_INTERVAL", "PT5S")?,
-            broker: BrokerConfig {
-                host: broker_host,
-                port: broker_port,
-                user: env.string("SPRING_ARTEMIS_USER", "admin"),
-                password: Secret::new(env.string("SPRING_ARTEMIS_PASSWORD", "admin")),
-                address: env.string("EVENTS_BROKER_ADDRESS", "awesome.commerce.events"),
-                concurrency: env.number("EVENTS_BROKER_CONCURRENCY", 1usize)?.max(1),
-            },
             reconcile_enabled: env.boolean("WAREHOUSE_RECONCILE_ENABLED", true)?,
             reconcile_interval: env.duration("WAREHOUSE_RECONCILE_INTERVAL", "PT10M")?,
             notifications_retry_enabled: env
@@ -331,16 +290,6 @@ fn parse_jdbc_url(url: &str) -> Result<(String, u16, String), String> {
         database
     };
     Ok((host, port, database))
-}
-
-/// `tcp://host:port` (Artemis core URL; options after `?` are ignored).
-fn parse_broker_url(url: &str) -> Result<(String, u16), String> {
-    let rest = url
-        .trim()
-        .split_once("://")
-        .map_or(url.trim(), |(_, rest)| rest);
-    let authority = rest.split(['?', '/', ',']).next().unwrap_or(rest);
-    split_host_port(authority, 61616)
 }
 
 fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
@@ -472,7 +421,6 @@ mod tests {
         assert_eq!(config.database.database, "testdb");
         assert_eq!(config.service_token.expose(), "local-warehouse-token");
         assert!(config.backend_service_token.is_none());
-        assert_eq!(config.transport, Transport::Feed);
         assert_eq!(config.carrier_step_interval, Duration::from_secs(120));
         assert!(!config.seed_demo_data);
         assert!(config.exposes("prometheus") && !config.exposes("info"));
@@ -482,18 +430,12 @@ mod tests {
     fn debug_output_never_shows_passwords_or_tokens() {
         let config = Config::from_vars(&vars(&[
             ("SPRING_DATASOURCE_PASSWORD", "db-secret-1"),
-            ("SPRING_ARTEMIS_PASSWORD", "broker-secret-2"),
             ("WAREHOUSE_SERVICE_TOKEN", "warehouse-secret-3"),
             ("BACKEND_SERVICE_TOKEN", "backend-secret-4"),
         ]))
         .unwrap();
         let printed = format!("{config:?} {config:#?}");
-        for secret in [
-            "db-secret-1",
-            "broker-secret-2",
-            "warehouse-secret-3",
-            "backend-secret-4",
-        ] {
+        for secret in ["db-secret-1", "warehouse-secret-3", "backend-secret-4"] {
             assert!(!printed.contains(secret), "{secret} printed");
         }
         assert!(printed.contains("password: \"[REDACTED]\""));
@@ -512,7 +454,6 @@ mod tests {
                 "SPRING_DATASOURCE_URL",
                 "jdbc:postgresql://db:6543/shop?currentSchema=warehouse",
             ),
-            ("SPRING_ARTEMIS_BROKER_URL", "tcp://toxiproxy:26161"),
         ]))
         .unwrap();
         assert_eq!(config.backend_base_url, "http://backend:4001");
@@ -521,18 +462,8 @@ mod tests {
             ("db", 6543)
         );
         assert_eq!(config.database.database, "shop");
-        assert_eq!(
-            (config.broker.host.as_str(), config.broker.port),
-            ("toxiproxy", 26161)
-        );
         assert!(config.seed_demo_data);
         assert_eq!(config.carrier_step_interval, Duration::from_secs(30));
-    }
-
-    #[test]
-    fn an_unknown_transport_fails_start_up() {
-        let error = Config::from_vars(&vars(&[("EVENTS_TRANSPORT", "kafka")])).unwrap_err();
-        assert!(error.contains("'feed' or 'broker'"));
     }
 
     #[test]
@@ -637,23 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn broker_urls_ignore_the_scheme_and_options() {
-        assert_eq!(
-            parse_broker_url("tcp://activemq:61617?ha=true").unwrap(),
-            ("activemq".to_owned(), 61617)
-        );
-        assert_eq!(
-            parse_broker_url(" activemq ").unwrap(),
-            ("activemq".to_owned(), 61616)
-        );
-        assert_eq!(
-            parse_broker_url("tcp://[::1]:1").unwrap(),
-            ("::1".to_owned(), 1)
-        );
-        assert!(parse_broker_url("tcp://activemq:x").is_err());
-    }
-
-    #[test]
     fn tokens_are_trimmed_to_absent_or_rejected_when_blank() {
         let config = Config::from_vars(&vars(&[("BACKEND_SERVICE_TOKEN", "  ")])).unwrap();
         assert!(config.backend_service_token.is_none());
@@ -670,8 +584,6 @@ mod tests {
     #[test]
     fn values_are_normalised() {
         let config = Config::from_vars(&vars(&[
-            ("EVENTS_TRANSPORT", " BROKER "),
-            ("EVENTS_BROKER_CONCURRENCY", "0"),
             ("BACKEND_BASE_URL", "http://backend:4001//"),
             (
                 "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
@@ -682,8 +594,6 @@ mod tests {
             ("TRACING_SAMPLING_PROBABILITY", "0.25"),
         ]))
         .unwrap();
-        assert_eq!(config.transport, Transport::Broker);
-        assert_eq!(config.broker.concurrency, 1, "at least one consumer");
         assert_eq!(config.backend_base_url, "http://backend:4001");
         assert_eq!(config.exposure, ["health", "info"]);
         assert!(config.exposes("info") && !config.exposes("prometheus"));
@@ -743,11 +653,6 @@ mod tests {
         assert_eq!(config.backend_connect_timeout, Duration::from_secs(2));
         assert_eq!(config.backend_read_timeout, Duration::from_secs(10));
         assert_eq!(config.poll_interval, Duration::from_secs(5));
-        assert_eq!(
-            (config.broker.host.as_str(), config.broker.port),
-            ("activemq", 61616)
-        );
-        assert_eq!(config.broker.address, "awesome.commerce.events");
         assert_eq!(config.reconcile_interval, Duration::from_mins(10));
         assert_eq!(config.reservation_confirm_timeout, Duration::from_mins(2));
         assert!(config.events_enabled && config.reaper_enabled && !config.tracing.enabled);
