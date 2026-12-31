@@ -24,7 +24,7 @@ cargo test --locked
   cargo with `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
 - The integration tests use `TEST_DATABASE_URL` (`postgres://user:password@host:port`; the older
   `WAREHOUSE_TEST_POSTGRES_PORT` still works) or else start a disposable container of the
-  production `postgres:16.14-bookworm` image through `docker`, removed when the test process
+  production `postgres:16.16-bookworm` image through `docker`, removed when the test process
   exits. Without Docker each test prints `SKIPPED <name>` to stderr and passes; with `CI` (set
   by GitHub Actions) or `WAREHOUSE_TESTS_REQUIRE_DB` set it fails instead, so CI never passes
   without running them.

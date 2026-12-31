@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Keep the Rust version in step with rust-toolchain.toml, and the Debian
 # release (trixie = 13) in step with the distroless runtime image below.
-FROM rust:1.100-trixie AS chef
+FROM rust:1.101-trixie AS chef
 # cargo-chef splits the build in two: the dependencies are compiled from a recipe
 # that only changes with Cargo.toml and Cargo.lock, so a code change reuses that
 # layer and recompiles only this crate.

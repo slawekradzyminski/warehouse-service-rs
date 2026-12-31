@@ -305,7 +305,7 @@ case-insensitive) bug mode is a configuration error and the process exits non-ze
 
 ## 10. Container contract
 
-- Built on `rust:1.100-trixie`, runs on `gcr.io/distroless/cc-debian13:nonroot` as user 65532,
+- Built on `rust:1.101-trixie`, runs on `gcr.io/distroless/cc-debian13:nonroot` as user 65532,
   port 4003.
 - The stack's Compose healthchecks run `bash` with `/dev/tcp` inside the container, so the
   image carries `/bin/bash` and its one extra library (`libtinfo.so.6`).

@@ -2,6 +2,6 @@
 # releases add lints, so an unpinned "stable" can fail CI without any code
 # change. Bump it on purpose, together with the Dockerfile's base image.
 [toolchain]
-channel = "1.100"  # latest 1.100.x, the same series as rust:1.100-trixie
+channel = "1.101"  # latest 1.101.x, the same series as rust:1.101-trixie
 components = ["rustfmt", "clippy"]
 profile = "minimal"
