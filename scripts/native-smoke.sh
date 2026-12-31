@@ -17,7 +17,7 @@ set -euo pipefail
 
 IMAGE="${1:?usage: native-smoke.sh IMAGE}"
 BUSYBOX_IMAGE="busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
-POSTGRES_IMAGE="postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
+POSTGRES_IMAGE="postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
 RUN_ID="warehouse-smoke-$$"
 NETWORK="$RUN_ID"
 PORT="${SMOKE_PORT:-14003}"
